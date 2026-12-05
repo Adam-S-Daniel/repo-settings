@@ -172,6 +172,37 @@ if isinstance(c, list) and any(isinstance(x, dict) and x.get("type") == "command
   esac
 }
 
+# ── Captures trailer: captures-cause ─────────────────────────────────────────
+# The fleet guidance has agents name each check, skill or guidance section they
+# add in a `Captures: check|skill|section <id>` commit trailer, and skills-evals
+# counts them. A count of what agents made says nothing about why, so the
+# trailer also carries who chose the target: `asked` (the owner asked for it),
+# `approved` (the agent proposed it and the owner agreed) or `unasked` (the
+# agent made it on its own), then `memory` when the lesson came from a memory
+# note. The check reads every commit message in the range and refuses a
+# `Captures:` line without that word; the words are lexical tokens, so a
+# pattern per line is enough. It runs on pre-push and on ci for a pull
+# request: git gives a pre-commit hook no commit message.
+CAPTURES_RE='^Captures:[[:space:]]*(check|skill|section)[[:space:]]+[A-Za-z0-9][A-Za-z0-9._-]*[[:space:]]+(asked|approved|unasked)([[:space:]]+memory)?[[:space:]]*$'
+
+# check_captures_cause <rev-list args...> — refuse a commit in the range whose
+# Captures trailer does not say who chose the target.
+check_captures_cause() {
+  local sha msg line bad=""
+  note_ran captures-cause
+  while read -r sha; do
+    [ -n "$sha" ] || continue
+    msg=$(git log -1 --format='%B' "$sha" 2> /dev/null) || continue
+    while IFS= read -r line; do
+      case "$line" in Captures:*) ;; *) continue ;; esac
+      grep -Eq -- "$CAPTURES_RE" <<< "$line" && continue
+      case " $bad " in *" ${sha:0:12} "*) ;; *) bad="$bad ${sha:0:12}" ;; esac
+    done <<< "$msg"
+  done < <(git rev-list "$@" 2> /dev/null)
+  [ -n "$bad" ] || return 0
+  problem captures-cause "commit(s)$bad: a Captures trailer must say who chose the target, so the evals dashboard can tell what the owner asked for from what agents made on their own. Write \`Captures: check|skill|section <id> asked|approved|unasked [memory]\`: asked = the owner asked for it; approved = you proposed it and the owner agreed; unasked = you made it on your own; add memory when the lesson came from a memory note. Reword with git commit --amend, or git rebase -r for an older commit, then push again."
+}
+
 # Codex's limit for project instructions, in bytes: it truncates AGENTS.md at
 # this byte without any error, so the agents-md-size check refuses a change
 # that leaves the root AGENTS.md longer.
@@ -1809,6 +1840,11 @@ case "$event" in
         continue
       fi
       privacy_push_ref "$remote" "$remote_ref" "$local_oid" "$remote_oid"
+      if known_commit "$remote_oid"; then
+        check_captures_cause "$remote_oid..$local_oid"
+      else
+        check_captures_cause "$local_oid" --not --remotes="$remote"
+      fi
       # The consumer lock bumper (_agent-guidance scripts/bump-consumer-locks.sh)
       # owns this branch. Deleting it, above, is the way to free it.
       if [ "$remote_ref" = refs/heads/skills-lock-bump/update ]; then
@@ -1840,6 +1876,16 @@ case "$event" in
     fi
     run_pr_tldr
     run_privacy_ci "$base" "$head"
+    # A push to the default branch re-reads commits its pull request already
+    # passed (or that merged before this check existed); a refusal there could
+    # not be fixed by rewording, so only the pull request lane enforces it.
+    if [ "${GITHUB_EVENT_NAME:-}" = push ]; then
+      :
+    elif known_commit "$base"; then
+      check_captures_cause "$base..$head"
+    else
+      check_captures_cause -1 "$head"
+    fi
     ;;
 
   tree)
