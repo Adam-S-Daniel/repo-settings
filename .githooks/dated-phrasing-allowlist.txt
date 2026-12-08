@@ -45,7 +45,6 @@ Adam-S-Daniel/adam-agentskills plugins/adam-non-coding-local/skills/rename-pdfs/
 Adam-S-Daniel/adam-agentskills plugins/adam-coding-anywhere/skills/ci-job-performance/SKILL.md :: were measured
 Adam-S-Daniel/adam-agentskills plugins/adam-coding-local/skills/sync-cc-settings-between-wsl-and-windows/SKILL.md :: checked against the [settings reference]
 Adam-S-Daniel/ai-usage-dashboard AGENTS.md :: tested 2026-10-20
-Adam-S-Daniel/skills-evals AGENTS.md :: on 2 cores (2026-10-10)
 Adam-S-Daniel/cms-platform AGENTS.md :: owner decision 2026-10-05
 Adam-S-Daniel/cms-platform AGENTS.md :: the 2026-09-28
 Adam-S-Daniel/cms-platform AGENTS.md :: lint-locked (2026-08-20)

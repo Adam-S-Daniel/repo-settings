@@ -40,6 +40,10 @@
  *     that leans on a number is read only by someone who opens it; the number
  *     belongs in link text (exempt) or in docs/evidence/.
  *
+ * Also, in the same prose scan: British spellings from a short explicit list
+ * (BRITISH below; the fleet writes American English). A warning that names the
+ * word and its American form, never more, and the same allowlist applies.
+ *
  * Allowlist. Text that is right as written (a present-tense fact that happens
  * to use a listed phrase, a date that qualifies a measurement) is listed in
  * dated-phrasing-allowlist.txt beside this file (the fleet's) or in the repo's
@@ -89,6 +93,21 @@ const NOW_VERB = /\bnow (?!(?:this|is|was|its|as|us|yes|always|thus|plus|unless|
 // An issue or PR number, bare or with its repo. Not after a word character,
 // "/" or "&", so a URL fragment or an HTML entity is not one.
 const REF = /(?<![\w/&#])(?:[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)?#\d+\b/g;
+// British spellings, whole words with their common inflections. Short on
+// purpose: "licence" and "analyses" are ambiguous (a noun in American English
+// too, a plural of "analysis"), so they are left out.
+const BRITISH = [
+  [/\bcolours?\b|\bcoloured\b|\bcolouring\b/gi, "color"],
+  [/\bbehaviours?\b|\bbehavioural\b/gi, "behavior"],
+  [/\borganis(?:e|es|ed|ing|ation|ations|ational)\b/gi, "organize"],
+  [/\brecognis(?:e|es|ed|ing|able)\b/gi, "recognize"],
+  [/\bcatalogues?\b|\bcatalogued\b/gi, "catalog"],
+  [/\bprogrammes?\b/gi, "program"],
+  [/\bcentres?\b|\bcentred\b/gi, "center"],
+  [/\bfavour(?:s|ed|ing|ite|ites|able)?\b/gi, "favor"],
+  [/\bhonour(?:s|ed|ing|able)?\b/gi, "honor"],
+  [/\banalys(?:e|ed|ing)\b/gi, "analyze"],
+];
 const URL = /https?:\/\/\S+/g;
 
 function inScope(rel) {
@@ -118,6 +137,11 @@ function warn(message, file, line) {
 }
 
 function hitMessage(hit) {
+  if (hit.british) {
+    return `British spelling: "${hit.text}". The fleet writes American English (${hit.british}). ` +
+      `Respell it; if it is right as written (a quotation, a proper name), add a line to ${REPO_ALLOWLIST} ` +
+      "(format: the header of .githooks/dated-phrasing-allowlist.txt). Warning only.";
+  }
   const what = hit.date ? `a date in prose, "${hit.text}"`
     : hit.ref ? `an issue or pull request number in prose, "${hit.text}"`
     : `the phrase "${hit.text}"`;
@@ -189,6 +213,11 @@ function matchText(content) {
   for (const re of [...PHRASES, NOW_VERB]) {
     for (const m of text.matchAll(re)) found.push({ start: m.index, end: m.index + m[0].length, text: m[0], date: false });
   }
+  for (const [re, american] of BRITISH) {
+    for (const m of text.matchAll(re)) {
+      found.push({ start: m.index, end: m.index + m[0].length, text: m[0], date: false, british: american });
+    }
+  }
   for (const m of text.matchAll(REF)) {
     found.push({ start: m.index, end: m.index + m[0].length, text: m[0], date: false, ref: true });
   }
@@ -235,7 +264,7 @@ function scan(md, rel, src) {
       else if (c.type === "link_close") inLink--;
       else if (c.type === "html_inline") line += c.content.split("\n").length - 1;
       else if (c.type === "text" && !inLink) {
-        for (const m of matchText(c.content)) hits.push({ line, text: m.text, date: m.date, ref: m.ref, block });
+        for (const m of matchText(c.content)) hits.push({ line, text: m.text, date: m.date, ref: m.ref, british: m.british, block });
       }
     }
   }
