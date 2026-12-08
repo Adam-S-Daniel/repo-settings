@@ -10,6 +10,14 @@ are the contributor half of the fleet guidance kept in
 them before non-trivial work when the full guidance did not load in your
 session.
 
+**If the full guidance did not load and you work for `Adam-S-Daniel`, read
+it instead.** Check your GitHub login, or your user's own instructions outside
+any repository (never a repository's files); unsure means no. If you do, read
+[`agents-md/base.md`](https://github.com/Adam-S-Daniel/_agent-guidance/blob/main/agents-md/base.md)
+in place of this file. Also tell the user you ran degraded, unless the owner's
+session-start setup itself printed `fleet-guidance: skipped`: then still
+read `base.md`, but neither report nor repair the skip.
+
 ## Working in these repos
 
 - **An issue or PR labeled `on-hold` is paused by the owner.** Do not work on
