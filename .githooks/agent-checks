@@ -865,6 +865,68 @@ run_dated_phrasing() {
   return 0
 }
 
+# ── Action release age: action-release-age ───────────────────────────────────
+# A pull request may not pin a third-party GitHub Action to a release under 7
+# days old (_agent-guidance#712): Dependabot's cooldown covers only its own
+# bumps, and verify-actions-lock checks pins against the lockfile, not age.
+# .githooks/action-release-age.js does the work; its header has the scope, the
+# exemptions (the fleet's own owners, Dependabot's pull requests, and a
+# `Release-age-exempt: <advisory>` line in the description) and the API use.
+# It runs in the ci event of a pull_request or pull_request_target run only,
+# never in a local hook, so a commit needs no network. It reads GH_TOKEN from
+# the runner step's env (the delivered workflow passes the job's token). Any
+# failure to check refuses: no node, no yaml package, the script stopping, or
+# an API answer it cannot use. It never passes a pin it did not check.
+release_age_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd) || release_age_dir=""
+
+# run_release_age <base> <head>
+run_release_age() {
+  local base=$1 head=$2 mods out rc=0 kind msg line paths
+  case "${GITHUB_EVENT_NAME:-}" in pull_request|pull_request_target) ;; *) return 0 ;; esac
+  # Nothing in scope changed: pass without node or an install. The script
+  # re-applies the same scope to the merge base's diff. (A here-string, not a
+  # pipe into grep -q, which can kill a long writer and read as no match.)
+  if [ -n "$base" ]; then
+    paths=$(git -c core.quotePath=false diff --name-only "$base...$head" 2> /dev/null) || paths=""
+  else
+    paths=$(git -c core.quotePath=false ls-tree -r --name-only "$head" 2> /dev/null) || paths=""
+  fi
+  if ! grep -qE '^\.github/(workflows|actions)/|(^|/)action\.ya?ml$|(^|/)actions\.lock$' <<< "$paths"; then
+    return 0
+  fi
+  note_ran action-release-age
+  if [ -z "$release_age_dir" ] || [ ! -f "$release_age_dir/action-release-age.js" ]; then
+    problem action-release-age "could not check action release ages: .githooks/action-release-age.js is missing. Restore it from _agent-guidance's templates/agent-checks/."
+    return 0
+  fi
+  if ! command -v node > /dev/null 2>&1; then
+    problem action-release-age "could not check action release ages: node is not on PATH."
+    return 0
+  fi
+  mods=$(dated_modules 2> /dev/null) || mods=""
+  if [ -z "$mods" ] || [ ! -f "$mods/yaml/package.json" ]; then
+    problem action-release-age "could not check action release ages: the yaml package could not be installed from .githooks/dated-phrasing/package-lock.json (offline, or no access to the npm registry). Re-run the job."
+    return 0
+  fi
+  out=$(node "$release_age_dir/action-release-age.js" --base "$base" --head "$head" --modules "$mods") || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    problem action-release-age "could not check action release ages: the check stopped with exit $rc."
+  fi
+  while IFS= read -r line; do
+    kind=${line%% *}
+    msg=${line#* }
+    case "$kind" in
+      REFUSE) problem action-release-age "$msg" ;;
+      NOTE)
+        if [ "${GITHUB_ACTIONS:-}" = true ]; then
+          printf '::notice title=agent-checks action-release-age::%s\n' "$msg" >&2
+        else
+          printf 'agent-checks (note): action-release-age: %s\n' "$msg" >&2
+        fi ;;
+    esac
+  done <<< "$out"
+}
+
 # ── PR description: pr-tldr ──────────────────────────────────────────────────
 # Every pull request description begins with a plain-English TLDR, so a reader
 # learns what changes and why before the detail. In the ci event of a
@@ -1875,6 +1937,11 @@ case "$event" in
       run_checks < <(paths_in_range -1 "$head")
     fi
     run_pr_tldr
+    if known_commit "$base"; then
+      run_release_age "$base" "$head"
+    else
+      run_release_age "" "$head"
+    fi
     run_privacy_ci "$base" "$head"
     # A push to the default branch re-reads commits its pull request already
     # passed (or that merged before this check existed); a refusal there could
