@@ -732,6 +732,11 @@ repos:
     overrides:
       ruleset:
         required_status_checks: [agent-checks, check]
+  # Private, created 2026-12-10; declared at the owner's request (issue #258).
+  # Its only pull_request check without on.paths is agent-checks, the fleet
+  # default, so no override. Action pins are full SHAs.
+  - name: Adam-S-Daniel/aws-estate
+    manage: ["all"]
 
   # --- this repo, managing itself. Previously absent from this list entirely --
   #     not even as an excluded element -- so the repo that holds the
