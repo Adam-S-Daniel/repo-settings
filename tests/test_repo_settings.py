@@ -689,6 +689,7 @@ class RequiredStatusChecksFleetConfigTests(unittest.TestCase):
         "Adam-S-Daniel/acsi-kit": ["test", "agent-checks", "starter-suites"],
         "Adam-S-Daniel/security-alerts": ["agent-checks", "unit"],
         "Adam-S-Daniel/claude-plan-usage-estimator": ["test", "agent-checks"],
+        "Adam-S-Daniel/claude-platform": ["agent-checks", "check"],
     }
     PRE_EXISTING = {
         "Adam-S-Daniel/agentskills": ["pytest-windows"],
@@ -1513,7 +1514,7 @@ class AdminBypassFleetConfigTests(unittest.TestCase):
                     {k: v for k, v in none.items() if k != "bypass_actors"},
                 )
             checked += 1
-        self.assertEqual(checked, 24)
+        self.assertEqual(checked, 25)
 
 
 class BypassUnknownTests(unittest.TestCase):
@@ -4075,7 +4076,7 @@ class MigrationLeavesDiffUnchangedTests(unittest.TestCase):
         self.assertEqual(set(by_value), {("all",), (), ("labels", "secrets")})
         self.assertEqual(by_value[()], self.WERE_FALSE)
         self.assertEqual(by_value[("labels", "secrets")], self.LABELS_ONLY)
-        self.assertEqual(len(by_value[("all",)]), 21)
+        self.assertEqual(len(by_value[("all",)]), 22)
 
     def test_diff_output_is_unchanged_apart_from_the_scope_strings(self):
         cfg = rs.load_config(str(self.FLEET))

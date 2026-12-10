@@ -719,6 +719,19 @@ repos:
         - name: persistent branches
           target_branches: ["persistent/**"]
           rules: [deletion]
+  # claude-platform: private, created 2026-12-10. Terraform for Adam's Claude
+  # Platform organization (anthropics/anthropic provider). `check` (ci.yml)
+  # runs on every pull request with no on.paths, matrix, name or concurrency
+  # group, so it is declared required beside the fleet default; the ruleset is
+  # a 403 skip while the repo is private (docs/decisions/0002). `review`
+  # (provider-upgrade.yml) and `terraform` (terraform.yml) stay unrequired:
+  # `terraform` waits on a manual environment approval. Action pins are full
+  # SHAs, so SHA pinning applies cleanly.
+  - name: Adam-S-Daniel/claude-platform
+    manage: ["all"]
+    overrides:
+      ruleset:
+        required_status_checks: [agent-checks, check]
 
   # --- this repo, managing itself. Previously absent from this list entirely --
   #     not even as an excluded element -- so the repo that holds the
