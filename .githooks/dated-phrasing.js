@@ -34,8 +34,9 @@
  * because a date in link text names an evidence file):
  *   - an ISO date, YYYY-MM-DD, that is a real calendar day;
  *   - the phrases in PHRASES, case-insensitive, whole words: fixed phrases,
- *     plus "now <verb>s" ("now closes", "now runs") and "before this existed",
- *     which say what changed rather than what holds;
+ *     plus "now <verb>s" ("now closes", "now runs"), "before this existed",
+ *     "today", "right now" and "once <thing> lands", which say what changed or
+ *     is pending rather than what holds;
  *   - an issue or pull request number, `#123` or `owner/repo#123`. Rule text
  *     that leans on a number is read only by someone who opens it; the number
  *     belongs in link text (exempt) or in docs/evidence/.
@@ -83,6 +84,9 @@ const PHRASES = [
   /\bany ?more\b(?! than\b)/gi,
   /\bwill also\b/gi,
   /\bas of\b/gi,
+  /\btoday\b/gi,
+  /\bright now\b/gi,
+  /\bonce\b[^.\n]{0,60}?\blands?\b/gi,
   /\brecently\b/gi,
   /\bused to be\b/gi,
   /\bbefore (?:this|that|it) existed\b/gi,
