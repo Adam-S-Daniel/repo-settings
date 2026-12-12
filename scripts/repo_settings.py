@@ -1974,6 +1974,11 @@ def plan_repo(repo: str, settings: dict) -> list[dict]:
             meta["private"] = bool(get_repo(repo)["private"])
         return meta["private"]
 
+    def is_archived() -> bool:
+        if "archived" not in meta:
+            meta["archived"] = bool(get_repo(repo).get("archived"))
+        return meta["archived"]
+
     # -- sha pinning -------------------------------------------------------- #
     if "sha_pinning_required" in actions_cfg:
         desired = bool(actions_cfg["sha_pinning_required"])
@@ -2086,6 +2091,27 @@ def plan_repo(repo: str, settings: dict) -> list[dict]:
     # dependency and not cosmetics -- see below.
     security_cfg = settings.get("security") or {}
 
+    def dependabot_record(setting: str, current: bool, desired: bool, writer: tuple) -> dict:
+        """A match or drift record; drift on an archived repo is a skip.
+        Archiving turns Dependabot alerts off and makes the repo read-only, so
+        the write could only fail, and nothing new lands there to alert on.
+        Asked only on drift, so a repo that matches costs no extra read."""
+        if current != desired:
+            try:
+                archived = is_archived()
+            except GhError as e:
+                return _err(setting, desired, e)
+            if archived:
+                return _skip(setting, desired,
+                             "archived repo -- read-only, Dependabot does not run on it")
+        return {
+            "setting": setting,
+            "status": "match" if current == desired else "drift",
+            "current": current,
+            "desired": desired,
+            "_writer": writer,
+        }
+
     vuln_rec: dict | None = None
     if "vulnerability_alerts" in security_cfg:
         vuln_desired = bool(security_cfg["vulnerability_alerts"])
@@ -2104,13 +2130,10 @@ def plan_repo(repo: str, settings: dict) -> list[dict]:
                     "cannot read -- HTTP 403 (token lacks Administration on this repo)",
                 )
             else:
-                vuln_rec = {
-                    "setting": "security.vulnerability_alerts",
-                    "status": "match" if current == vuln_desired else "drift",
-                    "current": current,
-                    "desired": vuln_desired,
-                    "_writer": ("vuln_alerts", None, vuln_desired),
-                }
+                vuln_rec = dependabot_record(
+                    "security.vulnerability_alerts", current, vuln_desired,
+                    ("vuln_alerts", None, vuln_desired),
+                )
 
     autofix_rec: dict | None = None
     autofix_desired = False
@@ -2127,13 +2150,10 @@ def plan_repo(repo: str, settings: dict) -> list[dict]:
                     "cannot read -- HTTP 403 (token lacks Administration on this repo)",
                 )
             else:
-                autofix_rec = {
-                    "setting": "security.automated_security_fixes",
-                    "status": "match" if current == autofix_desired else "drift",
-                    "current": current,
-                    "desired": autofix_desired,
-                    "_writer": ("auto_sec_fixes", None, autofix_desired),
-                }
+                autofix_rec = dependabot_record(
+                    "security.automated_security_fixes", current, autofix_desired,
+                    ("auto_sec_fixes", None, autofix_desired),
+                )
 
     # ORDERING IS A REAL DEPENDENCY, NOT COSMETICS. Dependabot security
     # updates require Dependabot alerts to be on -- an alert is what a

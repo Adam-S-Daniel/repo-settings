@@ -792,9 +792,6 @@ repos:
   - name: Adam-S-Daniel/scratch-jules-001
     manage: ["all"]
     overrides: { ruleset: { enabled: false } }
-  - name: Adam-S-Daniel/scratch-claude-001
-    manage: ["all"]
-    overrides: { ruleset: { enabled: false } }
   - name: jodidaniel/scratch-claude-002
     manage: ["all"]
     overrides: { ruleset: { enabled: false } }
