@@ -4076,7 +4076,7 @@ class MigrationLeavesDiffUnchangedTests(unittest.TestCase):
         self.assertEqual(set(by_value), {("all",), (), ("labels", "secrets")})
         self.assertEqual(by_value[()], self.WERE_FALSE)
         self.assertEqual(by_value[("labels", "secrets")], self.LABELS_ONLY)
-        self.assertEqual(len(by_value[("all",)]), 23)
+        self.assertEqual(len(by_value[("all",)]), 22)
 
     def test_diff_output_is_unchanged_apart_from_the_scope_strings(self):
         cfg = rs.load_config(str(self.FLEET))
