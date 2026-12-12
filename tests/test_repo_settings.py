@@ -2042,6 +2042,13 @@ class SecurityPlanRecordsTests(unittest.TestCase):
 
     CFG_BOTH_ON = {"vulnerability_alerts": True, "automated_security_fixes": True}
 
+    def setUp(self):
+        # Drift asks whether the repo is archived (an archived repo's drift
+        # is a skip); these tests are about a live, unarchived repo.
+        patcher = patch.object(rs, "get_repo", return_value={"archived": False})
+        self.get_repo = patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_match_when_live_already_matches_desired(self):
         with patch.object(rs, "read_vulnerability_alerts", return_value=True), \
              patch.object(rs, "read_automated_security_fixes", return_value=True):
@@ -2115,6 +2122,35 @@ class SecurityPlanRecordsTests(unittest.TestCase):
         self.assertEqual(records[0]["status"], "error")
         self.assertIn("boom", records[0]["note"])
 
+    def test_drift_on_an_archived_repo_is_a_skip(self):
+        # Archiving turns Dependabot alerts off and the repo is read-only, so
+        # the write could only fail; the fleet's archived repos keep their
+        # entries and must not show drift on every plan.
+        self.get_repo.return_value = {"archived": True}
+        with patch.object(rs, "read_vulnerability_alerts", return_value=False), \
+             patch.object(rs, "read_automated_security_fixes", return_value=False):
+            records = rs.plan_repo("o/r", {"security": dict(self.CFG_BOTH_ON)})
+        self.assertEqual([r["status"] for r in records], ["skipped", "skipped"])
+        for r in records:
+            self.assertIn("archived", r["note"])
+            self.assertNotIn("_writer", r)
+        self.get_repo.assert_called_once_with("o/r")
+
+    def test_a_match_does_not_read_the_repo(self):
+        with patch.object(rs, "read_vulnerability_alerts", return_value=True), \
+             patch.object(rs, "read_automated_security_fixes", return_value=True):
+            rs.plan_repo("o/r", {"security": dict(self.CFG_BOTH_ON)})
+        self.get_repo.assert_not_called()
+
+    def test_an_archived_lookup_failure_is_an_error_record(self):
+        self.get_repo.side_effect = rs.GhError(500, "boom")
+        with patch.object(rs, "read_vulnerability_alerts", return_value=False):
+            records = rs.plan_repo(
+                "o/r", {"security": {"vulnerability_alerts": True}}
+            )
+        self.assertEqual([r["status"] for r in records], ["error"])
+        self.assertIn("boom", records[0]["note"])
+
     def test_read_failure_is_isolated_by_plan_repo_records(self):
         with patch.object(rs, "read_vulnerability_alerts",
                           side_effect=rs.GhError(500, "boom")):
@@ -2131,6 +2167,13 @@ class SecurityApplyOrderRegressionGuardTests(unittest.TestCase):
     apply could enable automated_security_fixes before vulnerability_alerts
     (or disable the prerequisite out from under the dependent), landing a
     repo in a state Dependabot itself rejects."""
+
+    def setUp(self):
+        # Drift asks whether the repo is archived (an archived repo's drift
+        # is a skip); these tests are about a live, unarchived repo.
+        patcher = patch.object(rs, "get_repo", return_value={"archived": False})
+        self.get_repo = patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _settings(self, desired):
         return {
@@ -2212,6 +2255,13 @@ class SecurityApplyRecordDispatchTests(unittest.TestCase):
     """`apply_record`'s two new branches -- the writer reachable from the
     record the planner emits, same shape as the existing dispatch tests for
     every other kind in this file."""
+
+    def setUp(self):
+        # Drift asks whether the repo is archived (an archived repo's drift
+        # is a skip); these tests are about a live, unarchived repo.
+        patcher = patch.object(rs, "get_repo", return_value={"archived": False})
+        self.get_repo = patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_vuln_alerts_kind_calls_the_vuln_alerts_writer(self):
         rec = {"setting": "security.vulnerability_alerts", "status": "drift",
@@ -3977,6 +4027,8 @@ class SingleRepoSecurityRegressionTests(unittest.TestCase):
 
         def fake(path, method="GET", body=None, api_version=None):
             calls.append((method, path))
+            if path == "repos/o/r":
+                return {"archived": False}
             raise rs.GhError(404, "Not Found")  # alerts off
 
         args = argparse.Namespace(config=path, repo=None, owner=None)
@@ -3985,7 +4037,9 @@ class SingleRepoSecurityRegressionTests(unittest.TestCase):
             rc = rs.cmd_diff(args)
         self.assertEqual(rc, 1)
         self.assertIn("security.vulnerability_alerts", out.getvalue())
-        self.assertEqual(calls, [("GET", "repos/o/r/vulnerability-alerts")])
+        # Drift reads the repo once more, to tell an archived repo apart.
+        self.assertEqual(calls, [("GET", "repos/o/r/vulnerability-alerts"),
+                                 ("GET", "repos/o/r")])
 
     def test_every_surface_block_is_kept(self):
         cfg = {"repo": {"allow_auto_merge": True}, "actions": {}, "security": {},
