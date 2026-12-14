@@ -1677,7 +1677,7 @@ class AdminBypassFleetConfigTests(unittest.TestCase):
                     {k: v for k, v in none.items() if k != "bypass_actors"},
                 )
             checked += 1
-        self.assertEqual(checked, 26)
+        self.assertEqual(checked, 27)
 
 
 class BypassUnknownTests(unittest.TestCase):
@@ -2112,6 +2112,53 @@ class PublicRepo403FailsThePlanTests(unittest.TestCase):
             with self.subTest(setting=setting):
                 line = next(ln for ln in out.splitlines() if setting in ln)
                 self.assertIn("[skip]", re.sub(r"\x1b\[[0-9;]*m", "", line))
+
+
+class UnexpectedExceptionExitTests(unittest.TestCase):
+    """An engine crash must exit 2 ("could not ask"), never Python's default 1,
+    which `diff` means as "drift" and the plan step turns into an apply."""
+
+    ARGV = ("repo_settings.py", "diff", "--config", "unused.yml", "--owner", "o")
+
+    def _main(self, exc: BaseException) -> tuple[int, str]:
+        err = io.StringIO()
+        with patch.object(sys, "argv", list(self.ARGV)), \
+                patch.object(rs, "cmd_diff", side_effect=exc), \
+                contextlib.redirect_stderr(err):
+            rc = rs.main()
+        return rc, err.getvalue()
+
+    def test_an_unexpected_exception_exits_2_with_its_traceback(self):
+        for exc in (KeyError("private"), TypeError("boom"), RuntimeError("x")):
+            with self.subTest(exc=type(exc).__name__):
+                rc, err = self._main(exc)
+                self.assertEqual(rc, 2)
+                self.assertIn("Traceback", err)
+                self.assertIn(type(exc).__name__, err)
+
+    def test_gh_and_config_errors_still_exit_2(self):
+        self.assertEqual(self._main(rs.GhError(403, "nope"))[0], 2)
+        self.assertEqual(self._main(rs.ConfigError("error: refused"))[0], 2)
+
+    def test_an_interrupt_is_not_swallowed(self):
+        with self.assertRaises(KeyboardInterrupt):
+            self._main(KeyboardInterrupt())
+
+    def test_the_process_exits_2(self):
+        # The real interpreter exit code, which is what the plan step's
+        # `case "$rc"` reads. A child Python; nothing here sends a signal.
+        scripts = Path(__file__).resolve().parent.parent / "scripts"
+        code = (
+            "import sys; sys.path.insert(0, sys.argv[1]); import repo_settings as rs\n"
+            "def crash(_args): raise KeyError('private')\n"
+            "rs.cmd_diff = crash\n"
+            "sys.argv = ['repo_settings.py', 'diff', '--config', 'unused.yml']\n"
+            "sys.exit(rs.main())\n"
+        )
+        proc = subprocess.run([sys.executable, "-I", "-c", code, str(scripts)],
+                              capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIn("KeyError", proc.stderr)
 
 if __name__ == "__main__":
     unittest.main()
@@ -4732,6 +4779,9 @@ class MigrationLeavesDiffUnchangedTests(unittest.TestCase):
         "Adam-S-Daniel/agentskills", "Adam-S-Daniel/GHA-bench",
         "Adam-S-Daniel/OctopusDeploy-Api", "Adam-S-Daniel/SonosAmpJuicePi",
     }
+    # Declared with `manage: []` after the migration: no legacy counterpart,
+    # and the legacy loop read `manage: []` as `manage: false` either way.
+    EMPTY_SINCE = {"Adam-S-Daniel/hamhock-arcade"}
     # Since issue #88 these manage `labels` only, not nothing.
     LABELS_ONLY = {
         "Adam-S-Daniel/cms-platform", "Adam-S-Daniel/adamdaniel.ai",
@@ -4798,7 +4848,7 @@ class MigrationLeavesDiffUnchangedTests(unittest.TestCase):
         for entry in cfg["repos"]:
             by_value.setdefault(tuple(entry["manage"]), set()).add(entry["name"])
         self.assertEqual(set(by_value), {("all",), (), ("labels", "secrets")})
-        self.assertEqual(by_value[()], self.WERE_FALSE)
+        self.assertEqual(by_value[()], self.WERE_FALSE | self.EMPTY_SINCE)
         self.assertEqual(by_value[("labels", "secrets")], self.LABELS_ONLY)
         self.assertEqual(len(by_value[("all",)]), 22)
 

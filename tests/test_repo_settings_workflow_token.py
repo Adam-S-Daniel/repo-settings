@@ -1375,10 +1375,10 @@ class BoundedJobsTests(unittest.TestCase):
     def setUp(self):
         self.doc = load_workflow(WORKFLOW)
 
-    def test_plan_drift_and_unreviewed_apply_have_a_short_time_limit(self):
+    def test_every_job_that_runs_the_engine_has_a_short_time_limit(self):
         # The slowest run of this workflow on record took 4.7 minutes, all
         # jobs together. The limit sits well above that and far below 360.
-        for job in (PLAN_JOB, DRIFT_JOB, AUTO_JOB):
+        for job in (PLAN_JOB, DRIFT_JOB, AUTO_JOB, APPLY_JOB):
             with self.subTest(job=job):
                 limit = self.doc["jobs"][job].get("timeout-minutes")
                 self.assertIsInstance(limit, int)
