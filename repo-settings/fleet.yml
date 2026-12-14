@@ -423,6 +423,22 @@ repos:
             include: [.github/workflows/plugin-runtime-review.yml]
             exclude: []
           allowed_events: [pull_request_target]
+        # Added 2026-12-14 (adam-agentskills#232, item B5, owner-approved):
+        # plugin-runtime-review-cleanup.yml cancels plugin-runtime-review runs
+        # left `waiting` on a pull request's superseded head shas. It runs
+        # only on pull_request_target (type synchronize), from the base
+        # branch's copy, with `actions: write` and nothing else. It never
+        # cancels a run on the pushed head, on the pull request's live head,
+        # or created after its own run, so it cannot leave a cancelled run
+        # owning the required `plugin-runtime-approval` context. A policy of
+        # its own, not a second path in the one above, so neither workflow's
+        # events can widen the other's.
+        - name: "plugin-runtime-review-cleanup: allow pull_request_target"
+          enforcement: active
+          workflow_paths:
+            include: [.github/workflows/plugin-runtime-review-cleanup.yml]
+            exclude: []
+          allowed_events: [pull_request_target]
   # Five more repos gain a required status check here (cms-platform#437 --
   # https://github.com/Adam-S-Daniel/cms-platform/issues/437). WHY: the
   # account rule is that PR CI is required, and a GitHub-enforced ruleset

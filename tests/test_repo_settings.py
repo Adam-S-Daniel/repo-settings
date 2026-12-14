@@ -4261,16 +4261,20 @@ class ActionsPoliciesFleetConfigTests(unittest.TestCase):
         repos = {t["repo"] for t in self.targets if t["declared"].get("actions_policies")}
         self.assertEqual(repos, {"Adam-S-Daniel/adam-agentskills"})
 
-    def test_adam_agentskills_allows_only_pull_request_target_on_its_review_workflow(self):
+    def test_adam_agentskills_allows_only_pull_request_target_on_its_review_workflows(self):
+        # One policy per workflow file, each allowing only pull_request_target:
+        # the runtime gate, and its cleanup of superseded waiting runs
+        # (adam-agentskills#232, item B5).
         (t,) = [t for t in self.targets if t["repo"] == "Adam-S-Daniel/adam-agentskills"]
         self.assertEqual(
             rs.build_actions_policy_bodies(t["declared"]),
-            [{"name": "plugin-runtime-review: allow pull_request_target",
+            [{"name": f"{workflow}: allow pull_request_target",
               "enforcement": "active",
               "conditions": {"workflow_path": {
-                  "include": [".github/workflows/plugin-runtime-review.yml"], "exclude": []}},
+                  "include": [f".github/workflows/{workflow}.yml"], "exclude": []}},
               "rules": [{"type": "restrict_action_events",
-                         "parameters": {"allowed_events": ["pull_request_target"]}}]}],
+                         "parameters": {"allowed_events": ["pull_request_target"]}}]}
+             for workflow in ("plugin-runtime-review", "plugin-runtime-review-cleanup")],
         )
 
     def test_no_declared_policy_uses_all(self):
