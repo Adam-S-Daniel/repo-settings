@@ -11,6 +11,7 @@ Subcommands:
   diff       Compare DESIRED settings (from a config file) against the CURRENT
              live settings and print a drift report. Makes no changes. Exits 1
              if there is drift, 0 if everything already matches, 2 on error.
+             --jobs N reads N repos at once; the report does not change.
 
   apply      Apply DESIRED settings from a config file to the live repo(s).
              Prints per-setting CHANGED / ok / skipped. Use --dry-run to preview.
@@ -139,6 +140,7 @@ import re
 import subprocess
 import sys
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any
 
@@ -177,10 +179,50 @@ class ConfigError(SystemExit):
     every message-carrying SystemExit in this file is a config error."""
 
 
+# How `gh api` names a failed request on stderr: "gh: <message> (HTTP 404)",
+# or a bare "gh: HTTP 502" when the body carried no message (a gateway's HTML).
+# Either way the status ends the line; the message before it is the server's.
+_GH_HTTP_STATUS_RE = re.compile(r"\(HTTP (\d{3})\)$|^gh: HTTP (\d{3})$", re.MULTILINE)
+
+# What a GhError carries for a request GitHub throttled, whatever code it came
+# with. GitHub answers a primary or secondary rate limit with 403 as often as
+# 429, and 403 is the status a dozen readers below turn into "not available
+# here -- skip". Reporting every throttle as 429 keeps it out of those
+# branches, so a throttled plan fails (exit 2) and never passes with skips.
+RATE_LIMITED_STATUS = 429
+
+
+def gh_error_status(out: str, err: str) -> int | None:
+    """The HTTP status of a failed `gh api` call, or None when gh named none
+    (it could not connect, or could not run at all).
+
+    Read from the exact marker gh prints, never by looking for digits: a
+    substring test reads "404" in a port number or an id, and several readers
+    treat 404 as "disabled" and 403 as "skip"."""
+    status = None
+    marker = _GH_HTTP_STATUS_RE.search(err)
+    if marker:
+        status = int(marker.group(1) or marker.group(2))
+    else:
+        # No marker on stderr: the JSON error body still names its own status.
+        try:
+            payload = json.loads(out)
+        except (ValueError, TypeError):
+            payload = None
+        if isinstance(payload, dict):
+            raw = str(payload.get("status") or "")
+            if re.fullmatch(r"\d{3}", raw):
+                status = int(raw)
+    if "rate limit" in f"{err}\n{out}".lower():
+        status = RATE_LIMITED_STATUS
+    return status
+
+
 def gh_api(path: str, method: str = "GET", body: dict | None = None,
            api_version: str | None = None) -> Any:
     """Call `gh api`. Return parsed JSON (or None for empty). Raise GhError on
-    HTTP failure, parsing the HTTP status out of gh's output when possible.
+    HTTP failure, with the status gh reported (see gh_error_status: None when
+    it reported none, 429 for any rate limit).
     `api_version` pins the X-GitHub-Api-Version header for endpoints that need
     a newer one than gh's default."""
     cmd = ["gh", "api", "-X", method, path]
@@ -194,11 +236,7 @@ def gh_api(path: str, method: str = "GET", body: dict | None = None,
     out = proc.stdout.strip()
     err = proc.stderr.strip()
     if proc.returncode != 0:
-        status = None
-        for token in ("400", "401", "402", "403", "404", "409", "422", "500"):
-            if token in err or token in out:
-                status = int(token)
-                break
+        status = gh_error_status(out, err)
         message = err or out
         try:
             payload = json.loads(out)
@@ -1964,20 +2002,25 @@ def resolve_targets(cfg: dict, repo_arg: str | None) -> list[dict]:
 # --------------------------------------------------------------------------- #
 def plan_repo(repo: str, settings: dict) -> list[dict]:
     records: list[dict] = []
-    meta: dict = {}  # cache for private lookup
+    meta: dict = {}  # this plan's one read of the repo object (repo_info)
     actions_cfg = settings.get("actions") or {}
     ruleset_cfg = settings.get("ruleset") or {}
     repo_cfg = settings.get("repo") or {}
 
+    def repo_info() -> dict:
+        # One GET per plan: a dozen sections below read the same payload, and
+        # re-fetching it was 38% of a fleet plan's wall time (107 reads for 20
+        # repos). A failed read is not cached, so the next section asks again
+        # and each still records its own error. Callers only read the dict.
+        if "repo" not in meta:
+            meta["repo"] = get_repo(repo)
+        return meta["repo"]
+
     def is_private() -> bool:
-        if "private" not in meta:
-            meta["private"] = bool(get_repo(repo)["private"])
-        return meta["private"]
+        return bool(repo_info()["private"])
 
     def is_archived() -> bool:
-        if "archived" not in meta:
-            meta["archived"] = bool(get_repo(repo).get("archived"))
-        return meta["archived"]
+        return bool(repo_info().get("archived"))
 
     # -- sha pinning -------------------------------------------------------- #
     if "sha_pinning_required" in actions_cfg:
@@ -2220,7 +2263,7 @@ def plan_repo(repo: str, settings: dict) -> list[dict]:
                 )
         else:
             try:
-                repo_obj = get_repo(repo)
+                repo_obj = repo_info()
             except GhError as e:
                 for key, desired in ss_wanted.items():
                     records.append(_err(f"security.{key}", desired, e))
@@ -2446,7 +2489,7 @@ def plan_repo(repo: str, settings: dict) -> list[dict]:
             )
         else:
             try:
-                repo_obj = get_repo(repo)
+                repo_obj = repo_info()
             except GhError as e:
                 records.append(_err("repo.allow_auto_merge", desired, e))
             else:
@@ -2500,7 +2543,7 @@ def plan_repo(repo: str, settings: dict) -> list[dict]:
     if delete_on_merge != "unset" and delete_on_merge is not None:
         desired = bool(delete_on_merge)
         try:
-            repo_obj = get_repo(repo)
+            repo_obj = repo_info()
         except GhError as e:
             records.append(_err("repo.delete_branch_on_merge", desired, e))
         else:
@@ -2552,7 +2595,7 @@ def plan_repo(repo: str, settings: dict) -> list[dict]:
                 )
         else:
             try:
-                repo_obj = get_repo(repo)
+                repo_obj = repo_info()
             except GhError as e:
                 for key, desired in wanted.items():
                     records.append(_err(f"repo.{key}", desired, e))
@@ -2625,7 +2668,7 @@ def plan_repo(repo: str, settings: dict) -> list[dict]:
                     )
             else:
                 try:
-                    repo_obj = get_repo(repo)
+                    repo_obj = repo_info()
                 except GhError as e:
                     for key, desired in wanted.items():
                         records.append(_err(f"repo.{key}", desired, e))
@@ -2758,7 +2801,7 @@ def plan_repo(repo: str, settings: dict) -> list[dict]:
                 # repo is invisible to this credential. Probe the repo: it
                 # raises GhError for the second case, which then surfaces as an
                 # error record instead of a bogus "missing -> create".
-                get_repo(repo)
+                repo_info()
         except GhError as e:
             records.append(_err(setting, desired, e))
             continue
@@ -2797,7 +2840,7 @@ def plan_repo(repo: str, settings: dict) -> list[dict]:
             live = read_fanout_copy(repo, name)
             if live is None:
                 # Same probe as labels: a bare 404 may mean an invisible repo.
-                get_repo(repo)
+                repo_info()
         except GhError as e:
             records.append(_err(setting, desired, e))
             continue
@@ -2814,7 +2857,7 @@ def plan_repo(repo: str, settings: dict) -> list[dict]:
                             "desired": desired})
             continue
         try:
-            archived = bool(get_repo(repo).get("archived"))
+            archived = bool(repo_info().get("archived"))
         except GhError as e:
             records.append(_err(setting, desired, e))
             continue
@@ -3659,16 +3702,62 @@ def cmd_coverage(args) -> int:
     return 1 if undeclared else 0
 
 
+# The most repos `diff --jobs` plans at once. Each plan is a few dozen `gh`
+# calls made one after another, so this is also the ceiling on concurrent
+# requests to GitHub from one diff.
+MAX_DIFF_JOBS = 16
+
+
+def diff_jobs(args) -> int:
+    """`diff --jobs`, clamped to 1..MAX_DIFF_JOBS. 1 (the default, and what a
+    caller that builds its own Namespace gets) plans one repo at a time."""
+    jobs = getattr(args, "jobs", 1)
+    if not isinstance(jobs, int) or isinstance(jobs, bool):
+        return 1
+    return max(1, min(MAX_DIFF_JOBS, jobs))
+
+
+def plan_targets_concurrently(targets: list[dict], jobs: int) -> list[list[dict]]:
+    """Plan every target, up to `jobs` at a time, and return their records in
+    the order of `targets` whichever finished first.
+
+    Planning only reads, and the engine waits on GitHub for nearly all of it
+    (12.5% CPU measured over a fleet plan), so threads are enough. plan_repo
+    keeps no state outside its own call, and plan_repo_records turns a repo's
+    GhError into that repo's error record here just as it does in a loop. Any
+    other exception is re-raised once every plan has finished. `apply` does not
+    use this: it plans a repo immediately before writing to it."""
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        return list(pool.map(
+            lambda t: plan_repo_records(t["repo"], t["effective"]), targets
+        ))
+
+
 def cmd_diff(args) -> int:
     cfg = load_config(args.config)
     targets = _filter_owner(resolve_targets(cfg, args.repo), getattr(args, "owner", None))
     any_drift = any_error = False
     changes: list[dict] = []
-    for t in targets:
+    jobs = diff_jobs(args)
+    planned: dict[int, list[dict]] = {}  # by position in `targets`
+    if jobs > 1:
+        managed = [i for i, t in enumerate(targets)
+                   if any(manages(t, s) for s in SURFACES)]
+        planned = dict(zip(
+            managed,
+            plan_targets_concurrently([targets[i] for i in managed], jobs),
+            strict=True,
+        ))
+    # Classify, render and collect in config order, in this thread, whether the
+    # plans were made here one by one or ahead of time above.
+    for i, t in enumerate(targets):
         if not any(manages(t, s) for s in SURFACES):
             print(f"\n{t['repo']}\n  {DIM}{manage_label(t)}{RESET}")
             continue
-        records = plan_repo_records(t["repo"], t["effective"])
+        if jobs > 1:
+            records = planned[i]
+        else:
+            records = plan_repo_records(t["repo"], t["effective"])
         classify_records(records, t.get("defaults"), t.get("overrides"))
         render_records(t["repo"], records, manage_label(t))
         any_drift |= any(r["status"] == "drift" for r in records)
@@ -3983,6 +4072,11 @@ def main() -> int:
     d.add_argument(
         "--changes-json",
         help="also write the drift and error records to this file, for changes-report",
+    )
+    d.add_argument(
+        "--jobs", type=int, default=1,
+        help=f"plan this many repos at once (1-{MAX_DIFF_JOBS}; default 1, one "
+             "at a time). The report is in config order either way",
     )
     d.set_defaults(func=cmd_diff)
 

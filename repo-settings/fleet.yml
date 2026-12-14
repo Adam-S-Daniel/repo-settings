@@ -767,11 +767,12 @@ repos:
         # check unless AGENTS.md documents why not, so `unit` (tests.yml, which
         # always runs on PRs) joins the fleet default `agent-checks`; the other
         # PR jobs' exceptions are under AGENTS.md's "Repo-specific additions".
-        # NOTHING here is enforced while the repo is private: rulesets 403
-        # ("Upgrade to GitHub Pro or make this repository public") and
-        # plan_ruleset records a skip. Declared anyway per
-        # docs/decisions/0002, so enforcement needs no further change if the
-        # repo goes public or the account moves to Pro.
+        # Enforced: the repo is public, so its ruleset is active. If it is
+        # made private again without GitHub Pro, rulesets 403 ("Upgrade to
+        # GitHub Pro or make this repository public"), plan_ruleset records a
+        # skip and NOTHING here is enforced. Declared either way per
+        # docs/decisions/0002, which is why going public needed no further
+        # change.
         # https://github.com/Adam-S-Daniel/repo-settings/issues/86
         required_status_checks: [agent-checks, unit]
         # why: no `always` bypass of any kind on this repo (issue #93). A

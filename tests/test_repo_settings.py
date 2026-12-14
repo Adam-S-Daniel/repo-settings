@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -1093,6 +1094,166 @@ class FaultIsolationTests(unittest.TestCase):
                 result = rs.cmd_diff(ns)
         self.assertEqual(result, 2)
         self.assertEqual(mock_plan.call_count, 2)
+
+
+class DiffJobsTests(unittest.TestCase):
+    """`diff --jobs N` plans up to N repos at once and reports exactly what the
+    one-at-a-time loop reports: same order, same exit code, same changes file.
+    No sleeps: the tests order the plans with events."""
+
+    CONFIG = (
+        'repos:\n'
+        '  - name: o/repo1\n    manage: ["all"]\n'
+        '  - name: o/unmanaged\n    manage: []\n'
+        '  - name: o/repo2\n    manage: ["all"]\n'
+        '  - name: o/repo3\n    manage: ["all"]\n'
+    )
+
+    def setUp(self):
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".yml", delete=False) as fh:
+            fh.write(self.CONFIG)
+        self.config = fh.name
+        self.addCleanup(os.remove, self.config)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    @staticmethod
+    def _error(repo):
+        return {"setting": "repo", "status": "error", "current": None,
+                "desired": None, "note": f"could not read {repo}"}
+
+    def _diff(self, plan, **ns):
+        """Run cmd_diff with plan_repo replaced; return (rc, stdout, changes)."""
+        changes = Path(self.tmp.name, "changes.json")
+        args = argparse.Namespace(config=self.config, repo=None, owner=None,
+                                  changes_json=str(changes), **ns)
+        out = io.StringIO()
+        with patch.object(rs, "plan_repo", side_effect=plan), \
+                contextlib.redirect_stdout(out):
+            rc = rs.cmd_diff(args)
+        return rc, out.getvalue(), json.loads(changes.read_text(encoding="utf-8"))
+
+    def test_report_is_in_config_order_when_the_first_repo_finishes_last(self):
+        others_done = threading.Barrier(2, timeout=30)
+        first_may_finish = threading.Event()
+        finished = []
+        lock = threading.Lock()
+
+        def plan(repo, _settings):
+            if repo == "o/repo1":
+                # Held until both later repos have been planned.
+                self.assertTrue(first_may_finish.wait(timeout=30))
+            else:
+                others_done.wait()
+            with lock:
+                finished.append(repo)
+                if len(finished) == 2:
+                    first_may_finish.set()
+            return [self._error(repo)]
+
+        rc, out, changes = self._diff(plan, jobs=3)
+        self.assertEqual(finished[-1], "o/repo1")
+        self.assertEqual(rc, 2)
+        order = ["o/repo1", "o/unmanaged", "o/repo2", "o/repo3"]
+        self.assertEqual(
+            [line for line in out.splitlines() if line in order], order,
+        )
+        self.assertEqual([c["repo"] for c in changes],
+                         ["o/repo1", "o/repo2", "o/repo3"])
+
+    def test_output_is_identical_to_one_at_a_time(self):
+        def plan(repo, _settings):
+            if repo == "o/repo2":
+                raise rs.GhError(404, "Not Found")
+            if repo == "o/repo3":
+                return [self._error(repo)]
+            return []
+
+        sequential = self._diff(plan, jobs=1)
+        for jobs in (2, 4, 16):
+            with self.subTest(jobs=jobs):
+                self.assertEqual(self._diff(plan, jobs=jobs), sequential)
+
+    def test_one_failing_repo_is_exit_2_and_the_rest_still_render(self):
+        def plan(repo, _settings):
+            if repo == "o/repo1":
+                raise rs.GhError(404, "Not Found")
+            return []
+
+        rc, out, changes = self._diff(plan, jobs=4)
+        self.assertEqual(rc, 2)
+        for repo in ("o/repo1", "o/unmanaged", "o/repo2", "o/repo3"):
+            self.assertIn(f"\n{repo}\n", out)
+        self.assertEqual([(c["repo"], c["status"]) for c in changes],
+                         [("o/repo1", "error")])
+
+    def test_exit_codes_match_the_loop(self):
+        drift = {"setting": "actions.sha_pinning_required", "status": "drift",
+                 "current": False, "desired": True, "_writer": ("sha", None, True)}
+        for expected, records in ((0, []), (1, [drift])):
+            with self.subTest(expected=expected):
+                rc, _out, _changes = self._diff(
+                    lambda _repo, _settings, r=records: copy.deepcopy(r), jobs=4,
+                )
+                self.assertEqual(rc, expected)
+
+    def test_an_unexpected_exception_still_propagates(self):
+        # Only GhError becomes an error record, with or without threads. A
+        # swallowed KeyError would be a repo silently missing from the report.
+        def plan(repo, _settings):
+            if repo == "o/repo2":
+                raise KeyError("private")
+            return []
+
+        with self.assertRaises(KeyError):
+            self._diff(plan, jobs=4)
+
+    def test_a_refused_config_still_unwinds_to_main(self):
+        # ConfigError is a SystemExit. Raised while planning in a worker it
+        # must still reach main(), which prints it and exits 2, as it does
+        # from the loop: a pool that swallowed it would report a clean plan.
+        def plan(repo, _settings):
+            if repo == "o/repo2":
+                raise rs.ConfigError("error: refused")
+            return []
+
+        for jobs in (1, 4):
+            with self.subTest(jobs=jobs):
+                with self.assertRaises(rs.ConfigError) as ctx:
+                    self._diff(plan, jobs=jobs)
+                self.assertEqual(ctx.exception.code, "error: refused")
+
+    def test_jobs_1_and_no_jobs_never_build_an_executor(self):
+        boom = AssertionError("jobs=1 must plan in the loop")
+        with patch.object(rs, "ThreadPoolExecutor", side_effect=boom):
+            self.assertEqual(self._diff(lambda _r, _s: [], jobs=1)[0], 0)
+            # A caller that builds its own Namespace, as older tests do.
+            self.assertEqual(self._diff(lambda _r, _s: [])[0], 0)
+
+    def test_jobs_above_1_plans_with_that_many_workers(self):
+        with patch.object(rs, "ThreadPoolExecutor",
+                          wraps=rs.ThreadPoolExecutor) as pool:
+            self.assertEqual(self._diff(lambda _r, _s: [], jobs=4)[0], 0)
+        pool.assert_called_once_with(max_workers=4)
+
+    def test_jobs_is_clamped(self):
+        for given, expected in ((1, 1), (4, 4), (0, 1), (-3, 1), (16, 16),
+                                (99, rs.MAX_DIFF_JOBS), (None, 1), ("4", 1),
+                                (True, 1)):
+            with self.subTest(given=given):
+                self.assertEqual(rs.diff_jobs(argparse.Namespace(jobs=given)), expected)
+        self.assertEqual(rs.diff_jobs(argparse.Namespace()), 1)
+
+    def _parsed(self, *argv):
+        with patch.object(sys, "argv", ["repo_settings.py", "diff", "--config",
+                                        self.config, *argv]), \
+                patch.object(rs, "cmd_diff", return_value=0) as cmd:
+            self.assertEqual(rs.main(), 0)
+        return cmd.call_args.args[0]
+
+    def test_cli_defaults_to_one_at_a_time(self):
+        self.assertEqual(self._parsed().jobs, 1)
+        self.assertEqual(self._parsed("--jobs", "4").jobs, 4)
 
 
 ROSTER_APP_ID = 5116415
@@ -2337,6 +2498,80 @@ class SecurityFleetConfigTests(unittest.TestCase):
             self.assertIs(security["grouped_security_updates"], True, msg=target["repo"])
 
 
+class RepoReadIsMemoizedTests(unittest.TestCase):
+    """One plan reads `GET /repos/{repo}` once, however many sections use it.
+    Measured on the fleet before this: 107 reads for 20 repos, 38% of the plan's
+    wall time spent re-fetching a payload it already held."""
+
+    SETTINGS = {
+        "security": {
+            "secret_scanning": True,
+            "secret_scanning_push_protection": True,
+        },
+        "repo": {
+            "allow_auto_merge": True,
+            "delete_branch_on_merge": True,
+            "allow_merge_commit": True,
+            "allow_squash_merge": False,
+            "allow_rebase_merge": False,
+            "merge_commit_title": "PR_TITLE",
+            "merge_commit_message": "PR_BODY",
+        },
+    }
+    REPO = {
+        "private": False,
+        "archived": False,
+        "security_and_analysis": {
+            "secret_scanning": {"status": "enabled"},
+            "secret_scanning_push_protection": {"status": "enabled"},
+        },
+        "allow_auto_merge": True,
+        "delete_branch_on_merge": True,
+        "allow_merge_commit": True,
+        "allow_squash_merge": False,
+        "allow_rebase_merge": False,
+        "merge_commit_title": "PR_TITLE",
+        "merge_commit_message": "PR_BODY",
+    }
+
+    def test_several_sections_share_one_read(self):
+        with patch.object(rs, "get_repo", return_value=dict(self.REPO)) as get, \
+                patch.object(rs.subprocess, "run",
+                             side_effect=AssertionError("unexpected gh call")):
+            records = rs.plan_repo("o/r", copy.deepcopy(self.SETTINGS))
+        get.assert_called_once_with("o/r")
+        self.assertEqual(len(records), 9)
+        self.assertEqual({r["status"] for r in records}, {"match"})
+
+    def test_each_plan_reads_afresh(self):
+        # The cache lives in one plan_repo call: `apply` plans a repo again on
+        # its next run and must not see the last run's payload.
+        with patch.object(rs, "get_repo", return_value=dict(self.REPO)) as get:
+            rs.plan_repo("o/r", copy.deepcopy(self.SETTINGS))
+            rs.plan_repo("o/r", copy.deepcopy(self.SETTINGS))
+        self.assertEqual(get.call_count, 2)
+
+    def test_a_failed_read_is_not_cached(self):
+        # The first section to ask records its own error; the next one asks
+        # again and plans normally when the read then succeeds.
+        settings = {"repo": {
+            "delete_branch_on_merge": True,
+            "allow_merge_commit": True,
+            "allow_squash_merge": False,
+            "allow_rebase_merge": False,
+        }}
+        with patch.object(rs, "get_repo", side_effect=[
+            rs.GhError(502, "bad gateway"), dict(self.REPO),
+        ]) as get:
+            records = rs.plan_repo("o/r", settings)
+        self.assertEqual(get.call_count, 2)
+        by_setting = {r["setting"]: r["status"] for r in records}
+        self.assertEqual(by_setting["repo.delete_branch_on_merge"], "error")
+        self.assertEqual(by_setting["repo.allow_merge_commit"], "match")
+        self.assertEqual(by_setting["repo.allow_squash_merge"], "match")
+        self.assertEqual(by_setting["repo.allow_rebase_merge"], "match")
+
+
 class SecretScanningTests(unittest.TestCase):
     """`security.secret_scanning` and `security.secret_scanning_push_protection`
     (issue #102): read from the repo object's `security_and_analysis`, written
@@ -2393,11 +2628,15 @@ class SecretScanningTests(unittest.TestCase):
         self.assertEqual(by_setting["security.secret_scanning_push_protection"], "skipped")
 
     def test_read_failure_is_an_error_record(self):
-        with patch.object(rs, "get_repo", side_effect=[
-            {"private": False}, rs.GhError(500, "boom"),
-        ]):
-            records = rs.plan_repo("o/r", {"security": dict(self.CFG)})
-        self.assertEqual([r["status"] for r in records], ["error", "error"])
+        # The repo object is read once per plan, so the read this section
+        # depends on is the same one `is_private()` makes: when it fails there
+        # is no payload to plan from, and the repo becomes one error record.
+        with patch.object(rs, "get_repo", side_effect=rs.GhError(500, "boom")):
+            records = rs.plan_repo_records("o/r", {"security": dict(self.CFG)})
+        self.assertEqual(
+            [(r["setting"], r["status"], r["note"]) for r in records],
+            [("repo", "error", "boom")],
+        )
 
     def test_omitted_and_null_keys_are_unmanaged(self):
         with patch.object(rs, "get_repo") as get:
@@ -3056,6 +3295,143 @@ class GhApiVersionHeaderTests(unittest.TestCase):
 
     def test_no_api_version_no_header(self):
         self.assertNotIn("-H", self._cmd())
+
+
+class GhApiErrorStatusTests(unittest.TestCase):
+    """The status on a GhError is the one gh printed, read from its exact
+    marker, and a rate limit is never a 403. Readers turn 403 into a skip and
+    404 into "disabled", so a wrong status here is a plan that passes without
+    having asked."""
+
+    @staticmethod
+    def _body(message, status):
+        return json.dumps({
+            "message": message,
+            "documentation_url": "https://docs.github.com/rest",
+            "status": str(status),
+        })
+
+    def _fail(self, stderr, stdout=""):
+        done = argparse.Namespace(returncode=1, stdout=stdout, stderr=stderr)
+        with patch.object(rs.subprocess, "run", return_value=done):
+            with self.assertRaises(rs.GhError) as ctx:
+                rs.gh_api("repos/o/r")
+        return ctx.exception
+
+    def test_status_is_read_from_the_http_marker(self):
+        for status, message in (
+            (401, "Bad credentials"),
+            (403, "Resource not accessible by integration"),
+            (404, "Not Found"),
+            (422, "Validation Failed"),
+            (429, "Too Many Requests"),
+            (502, "Server Error"),
+        ):
+            with self.subTest(status=status):
+                e = self._fail(f"gh: {message} (HTTP {status})",
+                               self._body(message, status))
+                self.assertEqual(e.status, status)
+                self.assertEqual(e.message, message)
+
+    def test_a_403_whose_text_contains_404_stays_403(self):
+        e = self._fail(
+            "gh: Upgrade to see ruleset 404400 (HTTP 403)",
+            self._body("Upgrade to see ruleset 404400", 403),
+        )
+        self.assertEqual(e.status, 403)
+
+    def test_a_404_whose_text_contains_403_stays_404(self):
+        # The old substring scan tried 403 before 404, so this read as a skip
+        # where the readers mean "disabled".
+        e = self._fail(
+            "gh: No ruleset 4031 (HTTP 404)", self._body("No ruleset 4031", 404),
+        )
+        self.assertEqual(e.status, 404)
+
+    def test_the_marker_is_the_one_that_ends_the_line(self):
+        # The message is the server's text and could quote a status of its own.
+        e = self._fail(
+            "gh: upstream said (HTTP 404) for this token (HTTP 403)\n"
+            "gh: This API operation needs the \"admin:org\" scope."
+        )
+        self.assertEqual(e.status, 403)
+
+    def test_a_502_whose_body_contains_404_is_not_a_404(self):
+        e = self._fail("gh: HTTP 502", "<html>upstream 404 page</html>")
+        self.assertEqual(e.status, 502)
+
+    def test_status_falls_back_to_the_json_body(self):
+        e = self._fail("", self._body("Not Found", 404))
+        self.assertEqual(e.status, 404)
+        self.assertEqual(e.message, "Not Found")
+
+    def test_no_marker_gives_none(self):
+        # A connection failure names no status; digits in it are not one
+        # ("40412" holds "404").
+        e = self._fail(
+            "error connecting to api.github.com: read udp "
+            "10.0.0.5:40412->10.0.0.53:53: i/o timeout"
+        )
+        self.assertIsNone(e.status)
+
+    def test_a_non_numeric_body_status_gives_none(self):
+        e = self._fail("", json.dumps({"message": "odd", "status": "teapot"}))
+        self.assertIsNone(e.status)
+
+    def test_a_secondary_rate_limit_403_becomes_429(self):
+        message = ("You have exceeded a secondary rate limit. Please wait a few "
+                   "minutes before you try again.")
+        e = self._fail(f"gh: {message} (HTTP 403)", self._body(message, 403))
+        self.assertEqual(e.status, rs.RATE_LIMITED_STATUS)
+        self.assertEqual(e.status, 429)
+        self.assertEqual(e.message, message)
+
+    def test_a_primary_rate_limit_403_becomes_429(self):
+        message = "API rate limit exceeded for installation."
+        e = self._fail(f"gh: {message} (HTTP 403)", self._body(message, 403))
+        self.assertEqual(e.status, 429)
+
+    def test_rate_limit_is_matched_in_any_case(self):
+        e = self._fail("gh: API Rate Limit Exceeded (HTTP 403)")
+        self.assertEqual(e.status, 429)
+
+    def _throttled(self):
+        message = "You have exceeded a secondary rate limit."
+        return argparse.Namespace(
+            returncode=1, stdout=self._body(message, 403),
+            stderr=f"gh: {message} (HTTP 403)",
+        )
+
+    def test_a_plain_403_is_still_a_skip_for_the_readers(self):
+        message = "Resource not accessible by integration"
+        done = argparse.Namespace(
+            returncode=1, stdout=self._body(message, 403),
+            stderr=f"gh: {message} (HTTP 403)",
+        )
+        with patch.object(rs.subprocess, "run", return_value=done):
+            self.assertIsNone(rs.read_codeql_default_setup("o/r"))
+            self.assertIsNone(rs.read_fork_approval("o/r"))
+            self.assertIsNone(rs.read_vulnerability_alerts("o/r"))
+
+    def test_a_throttled_read_raises_instead_of_skipping(self):
+        # Each of these answers None (a skip) on a plain 403. Throttled, that
+        # would be a plan that exits 0 having read nothing.
+        for reader in (rs.read_codeql_default_setup, rs.read_fork_approval,
+                       rs.read_vulnerability_alerts):
+            with self.subTest(reader=reader.__name__):
+                with patch.object(rs.subprocess, "run",
+                                  return_value=self._throttled()):
+                    with self.assertRaises(rs.GhError) as ctx:
+                        reader("o/r")
+                self.assertEqual(ctx.exception.status, 429)
+
+    def test_a_throttled_plan_is_an_error_not_a_skip(self):
+        # Every read throttled: the repo is one error record, so `diff` exits 2.
+        settings = {"actions": {"fork_pr_approval": "all_external_contributors"}}
+        with patch.object(rs.subprocess, "run", return_value=self._throttled()):
+            records = rs.plan_repo_records("o/r", settings)
+        self.assertTrue(records)
+        self.assertEqual({r["status"] for r in records}, {"error"})
 
 
 POLICY_CFG = {
