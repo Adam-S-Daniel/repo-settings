@@ -1208,6 +1208,21 @@ class DiffJobsTests(unittest.TestCase):
         with self.assertRaises(KeyError):
             self._diff(plan, jobs=4)
 
+    def test_a_refused_config_still_unwinds_to_main(self):
+        # ConfigError is a SystemExit. Raised while planning in a worker it
+        # must still reach main(), which prints it and exits 2, as it does
+        # from the loop: a pool that swallowed it would report a clean plan.
+        def plan(repo, _settings):
+            if repo == "o/repo2":
+                raise rs.ConfigError("error: refused")
+            return []
+
+        for jobs in (1, 4):
+            with self.subTest(jobs=jobs):
+                with self.assertRaises(rs.ConfigError) as ctx:
+                    self._diff(plan, jobs=jobs)
+                self.assertEqual(ctx.exception.code, "error: refused")
+
     def test_jobs_1_and_no_jobs_never_build_an_executor(self):
         boom = AssertionError("jobs=1 must plan in the loop")
         with patch.object(rs, "ThreadPoolExecutor", side_effect=boom):
