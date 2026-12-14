@@ -22,6 +22,9 @@
 # TLDR heading and text under it. It reads only the event payload, never the
 # API or the network; see "PR description: pr-tldr" below.
 #
+# `ci` also runs action-release-age and workflow-rules for a pull request whose
+# change touches a workflow; see their sections below.
+#
 # `tree` is for measuring a check against a repo's whole current tree, so a new
 # check can be shown to refuse nothing already on a fleet repo's main.
 #
@@ -926,6 +929,64 @@ run_release_age() {
           printf '::notice title=agent-checks action-release-age::%s\n' "$msg" >&2
         else
           printf 'agent-checks (note): action-release-age: %s\n' "$msg" >&2
+        fi ;;
+    esac
+  done <<< "$out"
+}
+
+# ── Workflow rules: workflow-rules ───────────────────────────────────────────
+# Five rules every workflow in the fleet keeps (_agent-guidance#754, owner
+# decision 7): no double run for one push, top-level permissions, every uses:
+# pinned (a full SHA, or a tag actions.lock lists), no ${{ }} in a run: block,
+# and no concurrency group or paths filter on a job that produces a required
+# check. .githooks/workflow-rules.js does the work on the workflow files the
+# pull request adds or edits; its header has each rule, where the required
+# checks are read from (the branch rules API with the step's GH_TOKEN, else
+# .github/rulesets/*.json), and the findings it reports without refusing.
+# Like action-release-age it runs in the ci event of a pull_request or
+# pull_request_target run only, and refuses when it cannot run: no node, no
+# yaml package, or the script stopping.
+
+# run_workflow_rules <base> <head>
+run_workflow_rules() {
+  local base=$1 head=$2 mods out rc=0 kind msg line paths
+  case "${GITHUB_EVENT_NAME:-}" in pull_request|pull_request_target) ;; *) return 0 ;; esac
+  if [ -n "$base" ]; then
+    paths=$(git -c core.quotePath=false diff --name-only --diff-filter=d "$base...$head" 2> /dev/null) || paths=""
+  else
+    paths=$(git -c core.quotePath=false ls-tree -r --name-only "$head" 2> /dev/null) || paths=""
+  fi
+  if ! grep -qE '^\.github/workflows/[^/]+\.ya?ml$' <<< "$paths"; then
+    return 0
+  fi
+  note_ran workflow-rules
+  if [ -z "$release_age_dir" ] || [ ! -f "$release_age_dir/workflow-rules.js" ]; then
+    problem workflow-rules "could not check the workflow rules: .githooks/workflow-rules.js is missing. Restore it from _agent-guidance's templates/agent-checks/."
+    return 0
+  fi
+  if ! command -v node > /dev/null 2>&1; then
+    problem workflow-rules "could not check the workflow rules: node is not on PATH."
+    return 0
+  fi
+  mods=$(dated_modules 2> /dev/null) || mods=""
+  if [ -z "$mods" ] || [ ! -f "$mods/yaml/package.json" ]; then
+    problem workflow-rules "could not check the workflow rules: the yaml package could not be installed from .githooks/dated-phrasing/package-lock.json (offline, or no access to the npm registry). Re-run the job."
+    return 0
+  fi
+  out=$(node "$release_age_dir/workflow-rules.js" --base "$base" --head "$head" --modules "$mods") || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    problem workflow-rules "could not check the workflow rules: the check stopped with exit $rc."
+  fi
+  while IFS= read -r line; do
+    kind=${line%% *}
+    msg=${line#* }
+    case "$kind" in
+      REFUSE) problem workflow-rules "$msg" ;;
+      NOTE)
+        if [ "${GITHUB_ACTIONS:-}" = true ]; then
+          printf '::notice title=agent-checks workflow-rules::%s\n' "$msg" >&2
+        else
+          printf 'agent-checks (note): workflow-rules: %s\n' "$msg" >&2
         fi ;;
     esac
   done <<< "$out"
@@ -1943,8 +2004,10 @@ case "$event" in
     run_pr_tldr
     if known_commit "$base"; then
       run_release_age "$base" "$head"
+      run_workflow_rules "$base" "$head"
     else
       run_release_age "" "$head"
+      run_workflow_rules "" "$head"
     fi
     run_privacy_ci "$base" "$head"
     # A push to the default branch re-reads commits its pull request already
