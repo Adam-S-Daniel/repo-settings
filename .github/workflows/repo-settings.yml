@@ -202,7 +202,7 @@ jobs:
       # nearly all of a plan (12.5% CPU), and one repo at a time took 91-214 s
       # for this owner; four at a time measured 18 s with the same output byte
       # for byte. A throttled read fails the diff (exit 2) and never reads as a
-      # skip. `apply` still plans one repo at a time, right before it writes.
+      # skip. Every `apply` still reads a repo right before it writes to it.
       - name: Plan for Adam-S-Daniel
         id: plan_adam
         env:
@@ -538,6 +538,11 @@ jobs:
       # Exit 0 (nothing left) and 3 (something left for review) both let the
       # labels leg run; the last step reads the code and fails the job on any
       # other. `|| rc=$?` because GitHub runs this under `bash -e`.
+      #
+      # `--jobs 4` reads the owner's repos four at a time first, only to skip
+      # the ones with nothing to write. A repo with drift or an error is read
+      # again immediately before its writes, after the previous repo's, and
+      # only that fresh read is classified and written from.
       - name: Apply what cannot reduce protection
         id: apply
         if: ${{ steps.auto_gate.outputs.provisioned == 'true' }}
@@ -552,7 +557,7 @@ jobs:
           rm -f "$RUNNER_TEMP/result-admin.json"
           rc=0
           python scripts/repo_settings.py apply --config repo-settings/fleet.yml --owner "$OWNER" \
-            --cms-label-only skip --refuse-weakening --result-json "$RUNNER_TEMP/result-admin.json" || rc=$?
+            --jobs 4 --cms-label-only skip --refuse-weakening --result-json "$RUNNER_TEMP/result-admin.json" || rc=$?
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
 
       # The cms-platform repos' labels, under the same issues-only token as in
