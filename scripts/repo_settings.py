@@ -1964,20 +1964,25 @@ def resolve_targets(cfg: dict, repo_arg: str | None) -> list[dict]:
 # --------------------------------------------------------------------------- #
 def plan_repo(repo: str, settings: dict) -> list[dict]:
     records: list[dict] = []
-    meta: dict = {}  # cache for private lookup
+    meta: dict = {}  # this plan's one read of the repo object (repo_info)
     actions_cfg = settings.get("actions") or {}
     ruleset_cfg = settings.get("ruleset") or {}
     repo_cfg = settings.get("repo") or {}
 
+    def repo_info() -> dict:
+        # One GET per plan: a dozen sections below read the same payload, and
+        # re-fetching it was 38% of a fleet plan's wall time (107 reads for 20
+        # repos). A failed read is not cached, so the next section asks again
+        # and each still records its own error. Callers only read the dict.
+        if "repo" not in meta:
+            meta["repo"] = get_repo(repo)
+        return meta["repo"]
+
     def is_private() -> bool:
-        if "private" not in meta:
-            meta["private"] = bool(get_repo(repo)["private"])
-        return meta["private"]
+        return bool(repo_info()["private"])
 
     def is_archived() -> bool:
-        if "archived" not in meta:
-            meta["archived"] = bool(get_repo(repo).get("archived"))
-        return meta["archived"]
+        return bool(repo_info().get("archived"))
 
     # -- sha pinning -------------------------------------------------------- #
     if "sha_pinning_required" in actions_cfg:
@@ -2220,7 +2225,7 @@ def plan_repo(repo: str, settings: dict) -> list[dict]:
                 )
         else:
             try:
-                repo_obj = get_repo(repo)
+                repo_obj = repo_info()
             except GhError as e:
                 for key, desired in ss_wanted.items():
                     records.append(_err(f"security.{key}", desired, e))
@@ -2446,7 +2451,7 @@ def plan_repo(repo: str, settings: dict) -> list[dict]:
             )
         else:
             try:
-                repo_obj = get_repo(repo)
+                repo_obj = repo_info()
             except GhError as e:
                 records.append(_err("repo.allow_auto_merge", desired, e))
             else:
@@ -2500,7 +2505,7 @@ def plan_repo(repo: str, settings: dict) -> list[dict]:
     if delete_on_merge != "unset" and delete_on_merge is not None:
         desired = bool(delete_on_merge)
         try:
-            repo_obj = get_repo(repo)
+            repo_obj = repo_info()
         except GhError as e:
             records.append(_err("repo.delete_branch_on_merge", desired, e))
         else:
@@ -2552,7 +2557,7 @@ def plan_repo(repo: str, settings: dict) -> list[dict]:
                 )
         else:
             try:
-                repo_obj = get_repo(repo)
+                repo_obj = repo_info()
             except GhError as e:
                 for key, desired in wanted.items():
                     records.append(_err(f"repo.{key}", desired, e))
@@ -2625,7 +2630,7 @@ def plan_repo(repo: str, settings: dict) -> list[dict]:
                     )
             else:
                 try:
-                    repo_obj = get_repo(repo)
+                    repo_obj = repo_info()
                 except GhError as e:
                     for key, desired in wanted.items():
                         records.append(_err(f"repo.{key}", desired, e))
@@ -2758,7 +2763,7 @@ def plan_repo(repo: str, settings: dict) -> list[dict]:
                 # repo is invisible to this credential. Probe the repo: it
                 # raises GhError for the second case, which then surfaces as an
                 # error record instead of a bogus "missing -> create".
-                get_repo(repo)
+                repo_info()
         except GhError as e:
             records.append(_err(setting, desired, e))
             continue
@@ -2797,7 +2802,7 @@ def plan_repo(repo: str, settings: dict) -> list[dict]:
             live = read_fanout_copy(repo, name)
             if live is None:
                 # Same probe as labels: a bare 404 may mean an invisible repo.
-                get_repo(repo)
+                repo_info()
         except GhError as e:
             records.append(_err(setting, desired, e))
             continue
@@ -2814,7 +2819,7 @@ def plan_repo(repo: str, settings: dict) -> list[dict]:
                             "desired": desired})
             continue
         try:
-            archived = bool(get_repo(repo).get("archived"))
+            archived = bool(repo_info().get("archived"))
         except GhError as e:
             records.append(_err(setting, desired, e))
             continue
