@@ -15,6 +15,8 @@ Subcommands:
 
   apply      Apply DESIRED settings from a config file to the live repo(s).
              Prints per-setting CHANGED / ok / skipped. Use --dry-run to preview.
+             --jobs N reads N repos at once first and re-reads only those
+             with something to write, each right before its writes.
              Exits non-zero if any apply errored.
 
   coverage   Report repos the credential can administer that a fleet config
@@ -3793,6 +3795,12 @@ def cmd_diff(args) -> int:
     return 1 if any_drift else 0
 
 
+# Plan statuses that make no write. `apply --jobs` reports a repo from its
+# plan-ahead only when every record is one of these; drift, an error, or any
+# status not listed here sends the repo to a fresh read before its writes.
+NOTHING_TO_WRITE = frozenset({"match", "skipped", "advisory"})
+
+
 def cmd_apply(args) -> int:
     cfg = load_config(args.config)
     targets = _filter_owner(resolve_targets(cfg, args.repo), getattr(args, "owner", None))
@@ -3804,7 +3812,27 @@ def cmd_apply(args) -> int:
     refuse = bool(getattr(args, "refuse_weakening", False))
     any_error = any_gated = False
     results: list[dict] = []
-    for t in targets:
+
+    def planned_here(t: dict) -> bool:
+        if mode and is_cms_label_only(t["repo"]) != (mode == "only"):
+            return False
+        return any(manages(t, s) for s in SURFACES)
+
+    # --jobs N: read every repo first, N at a time, only to find the ones with
+    # nothing to write. A repo whose plan is all NOTHING_TO_WRITE is reported
+    # from that plan. Any other repo is read again below, immediately before
+    # its writes and after the previous repo's, exactly as without --jobs, and
+    # only that fresh plan is classified and written from.
+    jobs = diff_jobs(args)
+    ahead: dict[int, list[dict]] = {}
+    if jobs > 1:
+        wanted = [i for i, t in enumerate(targets) if planned_here(t)]
+        ahead = dict(zip(
+            wanted,
+            plan_targets_concurrently([targets[i] for i in wanted], jobs),
+            strict=True,
+        ))
+    for i, t in enumerate(targets):
         if mode and is_cms_label_only(t["repo"]) != (mode == "only"):
             if mode == "skip":
                 print(
@@ -3815,7 +3843,9 @@ def cmd_apply(args) -> int:
         if not any(manages(t, s) for s in SURFACES):
             print(f"\n{t['repo']}\n  {DIM}{manage_label(t)}{RESET}")
             continue
-        records = plan_repo_records(t["repo"], t["effective"])
+        records = ahead.get(i)
+        if records is None or any(r["status"] not in NOTHING_TO_WRITE for r in records):
+            records = plan_repo_records(t["repo"], t["effective"])
         # Before the first write: the verdicts read the statuses as planned.
         classify_records(records, t.get("defaults"), t.get("overrides"))
         planned = [r for r in records if r["status"] in ("drift", "error")]
@@ -4129,6 +4159,12 @@ def main() -> int:
         "--result-json",
         help="also write what happened to each planned change to this file, "
         "for apply-report",
+    )
+    a.add_argument(
+        "--jobs", type=int, default=1,
+        help=f"read this many repos at once first (1-{MAX_DIFF_JOBS}; default 1) "
+             "to skip the ones with nothing to write; a repo with anything to "
+             "write is read again right before its writes",
     )
     a.set_defaults(func=cmd_apply)
 
