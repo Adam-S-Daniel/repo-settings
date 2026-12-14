@@ -578,13 +578,14 @@ CODEQL_QUERY_SUITES = ("default", "extended")
 
 
 def read_codeql_default_setup(repo: str) -> dict | None:
-    """Return {"configured": bool, "query_suite": str | None}, or None when
-    the read could not be answered (403/404: a scope gap, or code scanning not
-    available to the repo) -- a skip, never drift."""
+    """Return {"configured": bool, "query_suite": str | None}, or None on a
+    404 (code scanning not available to the repo) -- a skip, never drift. A
+    403 is raised: plan_repo decides whether it is a skip (private or
+    archived) or a lost permission (public)."""
     try:
         data = gh_api(f"repos/{repo}/code-scanning/default-setup") or {}
     except GhError as e:
-        if e.status in (403, 404):
+        if e.status == 404:
             return None
         raise
     # An answer with no `state` is an unknown shape, not "off": reading it as
@@ -2035,6 +2036,15 @@ def resolve_targets(cfg: dict, repo_arg: str | None) -> list[dict]:
 # --------------------------------------------------------------------------- #
 # Planning: desired vs current -> list of change records
 # --------------------------------------------------------------------------- #
+# Why a 403 on a public repo fails the plan instead of skipping (issue 265,
+# B2). Both Apps can read these settings on every public repo; one that
+# cannot has lost a permission, and a plan that skipped it would pass while
+# checking less than it says. Actions policies, ruleset bypass actors and the
+# merge flags are not routed here: the read App cannot see them by design.
+PUBLIC_403 = ("the token can read this on every public repo, so it has lost a "
+              "permission; failing the plan rather than skipping the check")
+
+
 def plan_repo(repo: str, settings: dict) -> list[dict]:
     records: list[dict] = []
     meta: dict = {}  # this plan's one read of the repo object (repo_info)
@@ -2056,6 +2066,20 @@ def plan_repo(repo: str, settings: dict) -> list[dict]:
 
     def is_archived() -> bool:
         return bool(repo_info().get("archived"))
+
+    def scope_gap(setting: str, desired: Any, note: str) -> dict:
+        # A read answered 403. On a private or archived repo that is a known
+        # limit of the plan or the repo, so it stays a skip. On a public repo
+        # every reader routed here works for both Apps, so a 403 means the
+        # token lost a permission: an error (diff exits 2), never a pass.
+        try:
+            limited = is_private() or is_archived()
+        except GhError as e:
+            return _err(setting, desired, e)
+        if limited:
+            return _skip(setting, desired, note)
+        return {"setting": setting, "status": "error", "current": None,
+                "desired": desired, "note": f"{note} on a public repo -- {PUBLIC_403}"}
 
     # -- sha pinning -------------------------------------------------------- #
     if "sha_pinning_required" in actions_cfg:
@@ -2122,9 +2146,9 @@ def plan_repo(repo: str, settings: dict) -> list[dict]:
                 if e.status == 403:
                     for key, desired in wp_wanted.items():
                         records.append(
-                            _skip(f"actions.{key}", desired,
-                                  "cannot read -- HTTP 403 (token lacks Administration "
-                                  "on this repo)")
+                            scope_gap(f"actions.{key}", desired,
+                                      "cannot read -- HTTP 403 (token lacks Administration "
+                                      "on this repo)")
                         )
                 else:
                     for key, desired in wp_wanted.items():
@@ -2203,7 +2227,7 @@ def plan_repo(repo: str, settings: dict) -> list[dict]:
                 # a grant that predates this setting), not a live value -- see
                 # read_vulnerability_alerts' docstring for why this is a skip
                 # and not a raised error.
-                vuln_rec = _skip(
+                vuln_rec = scope_gap(
                     "security.vulnerability_alerts", vuln_desired,
                     "cannot read -- HTTP 403 (token lacks Administration on this repo)",
                 )
@@ -2223,7 +2247,7 @@ def plan_repo(repo: str, settings: dict) -> list[dict]:
             autofix_rec = _err("security.automated_security_fixes", autofix_desired, e)
         else:
             if current is None:
-                autofix_rec = _skip(
+                autofix_rec = scope_gap(
                     "security.automated_security_fixes", autofix_desired,
                     "cannot read -- HTTP 403 (token lacks Administration on this repo)",
                 )
@@ -2357,12 +2381,16 @@ def plan_repo(repo: str, settings: dict) -> list[dict]:
             private = is_private()
             live = None if private else read_codeql_default_setup(repo)
         except GhError as e:
-            records.extend(_err(f"security.{k}", v, e) for k, v in cq_wanted.items())
+            if e.status == 403:
+                note = "cannot read code-scanning/default-setup -- HTTP 403"
+                records.extend(scope_gap(f"security.{k}", v, note) for k, v in cq_wanted.items())
+            else:
+                records.extend(_err(f"security.{k}", v, e) for k, v in cq_wanted.items())
         else:
             if private or live is None:
                 note = ("private repo -- CodeQL needs GitHub Code Security (not offered to "
                         "personal accounts)") if private else \
-                       "cannot read code-scanning/default-setup -- HTTP 403/404"
+                       "cannot read code-scanning/default-setup -- HTTP 404"
                 records.extend(_skip(f"security.{k}", v, note) for k, v in cq_wanted.items())
             else:
                 current = {"codeql_default_setup": live["configured"],
