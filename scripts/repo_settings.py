@@ -220,6 +220,24 @@ def gh_error_status(out: str, err: str) -> int | None:
     return status
 
 
+# How gh's REST client names a failed request in commands other than `gh api`
+# (`gh secret set`): go-gh's HTTPError prints "HTTP 404: Not Found (<url>)", or
+# "HTTP 404 (<url>)" when the body had no message, after a prefix such as
+# "failed to fetch public key: ".
+_GH_CLIENT_STATUS_RE = re.compile(r"\bHTTP (\d{3})(?:: | \()")
+
+
+def gh_client_error_status(message: str) -> int | None:
+    """The HTTP status in a gh command's error text, or None when it named
+    none. Exact marker only, as in gh_error_status, and 429 for any rate
+    limit. Pass the text already redacted: nothing here needs the value."""
+    marker = _GH_CLIENT_STATUS_RE.search(message)
+    status = int(marker.group(1)) if marker else None
+    if "rate limit" in message.lower():
+        status = RATE_LIMITED_STATUS
+    return status
+
+
 # The longest one `gh api` call may take. A healthy call answers in about a
 # second; without a limit one hung connection held a plan until the job's
 # own timeout, with nothing in the log to say which repo.
@@ -1348,9 +1366,7 @@ def write_fanout_copy(repo: str, name: str) -> None:
     )
     if proc.returncode != 0:
         message = _redact((proc.stderr or proc.stdout).strip(), value)
-        status = next((int(t) for t in ("401", "403", "404", "409", "422", "500")
-                       if t in message), None)
-        raise GhError(status, message or "gh secret set failed")
+        raise GhError(gh_client_error_status(message), message or "gh secret set failed")
 
 
 # --------------------------------------------------------------------------- #
