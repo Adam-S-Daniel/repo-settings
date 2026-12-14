@@ -1329,15 +1329,17 @@ def subcommand_argvs(doc, subcommand):
 
 
 class DiffJobsShapeTests(unittest.TestCase):
-    """Every `diff` the workflow runs plans four repos at once, and no `apply`
+    """Every `diff` the workflow runs plans eight repos at once, and no `apply`
     plans ahead: an apply reads a repo immediately before it writes to it,
     which is what `--refuse-weakening` classifies on."""
 
     # Measured 2026-12-14 with the owner's token: 4 workers 18 s, 8 workers
-    # 10 s, against 126 s one at a time. 4 is the cautious half, chosen before
-    # any run under an App installation token. Raise it only with a run that
-    # shows no "rate limit" in the plan log at the higher number.
-    JOBS = "4"
+    # 10 s, against 126 s one at a time. Under the read App, 4 workers took
+    # 17-21 s over 3 plan runs with no "rate limit" line; 8 is the number the
+    # PR that set it measured over 3 more (issue 265, backlog B1). Raise it
+    # only with runs that show no "rate limit" in the plan log at the higher
+    # number; MAX_DIFF_JOBS caps it.
+    JOBS = "8"
 
     def setUp(self):
         self.doc = load_workflow(WORKFLOW)
