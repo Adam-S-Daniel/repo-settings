@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import threading
@@ -3419,6 +3420,46 @@ class GhApiVersionHeaderTests(unittest.TestCase):
     def test_no_api_version_no_header(self):
         self.assertNotIn("-H", self._cmd())
 
+
+
+class GhApiTimeoutTests(unittest.TestCase):
+    """A hung `gh api` call ends after GH_API_TIMEOUT_SECONDS as a GhError
+    with no status, never as a hang or a traceback. subprocess.run is mocked
+    to raise; no process is started and nothing is signalled."""
+
+    def _timeout(self, **kwargs):
+        exc = subprocess.TimeoutExpired(cmd=["gh"], timeout=rs.GH_API_TIMEOUT_SECONDS)
+        with patch.object(rs.subprocess, "run", side_effect=exc) as run, \
+                self.assertRaises(rs.GhError) as ctx:
+            rs.gh_api("repos/o/r", **kwargs)
+        return run, ctx.exception
+
+    def test_every_call_carries_the_limit(self):
+        done = argparse.Namespace(returncode=0, stdout="{}", stderr="")
+        with patch.object(rs.subprocess, "run", return_value=done) as run:
+            rs.gh_api("repos/o/r")
+        self.assertEqual(run.call_args.kwargs["timeout"], rs.GH_API_TIMEOUT_SECONDS)
+        self.assertEqual(rs.GH_API_TIMEOUT_SECONDS, 60)
+
+    def test_a_timed_out_read_is_an_error_with_no_status(self):
+        _run, err = self._timeout()
+        self.assertIsNone(err.status)
+        self.assertIn("GET repos/o/r", err.message)
+
+    def test_a_timed_out_write_says_it_may_have_landed(self):
+        _run, err = self._timeout(method="PUT", body={"a": 1})
+        self.assertIsNone(err.status)
+        self.assertIn("may have landed", err.message)
+
+    def test_a_timed_out_read_is_an_error_record_not_a_skip(self):
+        # A None status matches none of the readers' 403/404 skip branches,
+        # so the plan records an error and diff exits 2.
+        exc = subprocess.TimeoutExpired(cmd=["gh"], timeout=rs.GH_API_TIMEOUT_SECONDS)
+        with patch.object(rs.subprocess, "run", side_effect=exc):
+            records = rs.plan_repo_records(
+                "o/r", {"actions": {"sha_pinning_required": True}})
+        self.assertTrue(records)
+        self.assertTrue(all(r["status"] == "error" for r in records), records)
 
 class GhApiErrorStatusTests(unittest.TestCase):
     """The status on a GhError is the one gh printed, read from its exact
