@@ -177,10 +177,50 @@ class ConfigError(SystemExit):
     every message-carrying SystemExit in this file is a config error."""
 
 
+# How `gh api` names a failed request on stderr: "gh: <message> (HTTP 404)",
+# or a bare "gh: HTTP 502" when the body carried no message (a gateway's HTML).
+# Either way the status ends the line; the message before it is the server's.
+_GH_HTTP_STATUS_RE = re.compile(r"\(HTTP (\d{3})\)$|^gh: HTTP (\d{3})$", re.MULTILINE)
+
+# What a GhError carries for a request GitHub throttled, whatever code it came
+# with. GitHub answers a primary or secondary rate limit with 403 as often as
+# 429, and 403 is the status a dozen readers below turn into "not available
+# here -- skip". Reporting every throttle as 429 keeps it out of those
+# branches, so a throttled plan fails (exit 2) and never passes with skips.
+RATE_LIMITED_STATUS = 429
+
+
+def gh_error_status(out: str, err: str) -> int | None:
+    """The HTTP status of a failed `gh api` call, or None when gh named none
+    (it could not connect, or could not run at all).
+
+    Read from the exact marker gh prints, never by looking for digits: a
+    substring test reads "404" in a port number or an id, and several readers
+    treat 404 as "disabled" and 403 as "skip"."""
+    status = None
+    marker = _GH_HTTP_STATUS_RE.search(err)
+    if marker:
+        status = int(marker.group(1) or marker.group(2))
+    else:
+        # No marker on stderr: the JSON error body still names its own status.
+        try:
+            payload = json.loads(out)
+        except (ValueError, TypeError):
+            payload = None
+        if isinstance(payload, dict):
+            raw = str(payload.get("status") or "")
+            if re.fullmatch(r"\d{3}", raw):
+                status = int(raw)
+    if "rate limit" in f"{err}\n{out}".lower():
+        status = RATE_LIMITED_STATUS
+    return status
+
+
 def gh_api(path: str, method: str = "GET", body: dict | None = None,
            api_version: str | None = None) -> Any:
     """Call `gh api`. Return parsed JSON (or None for empty). Raise GhError on
-    HTTP failure, parsing the HTTP status out of gh's output when possible.
+    HTTP failure, with the status gh reported (see gh_error_status: None when
+    it reported none, 429 for any rate limit).
     `api_version` pins the X-GitHub-Api-Version header for endpoints that need
     a newer one than gh's default."""
     cmd = ["gh", "api", "-X", method, path]
@@ -194,11 +234,7 @@ def gh_api(path: str, method: str = "GET", body: dict | None = None,
     out = proc.stdout.strip()
     err = proc.stderr.strip()
     if proc.returncode != 0:
-        status = None
-        for token in ("400", "401", "402", "403", "404", "409", "422", "500"):
-            if token in err or token in out:
-                status = int(token)
-                break
+        status = gh_error_status(out, err)
         message = err or out
         try:
             payload = json.loads(out)

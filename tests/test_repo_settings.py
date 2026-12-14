@@ -3136,6 +3136,143 @@ class GhApiVersionHeaderTests(unittest.TestCase):
         self.assertNotIn("-H", self._cmd())
 
 
+class GhApiErrorStatusTests(unittest.TestCase):
+    """The status on a GhError is the one gh printed, read from its exact
+    marker, and a rate limit is never a 403. Readers turn 403 into a skip and
+    404 into "disabled", so a wrong status here is a plan that passes without
+    having asked."""
+
+    @staticmethod
+    def _body(message, status):
+        return json.dumps({
+            "message": message,
+            "documentation_url": "https://docs.github.com/rest",
+            "status": str(status),
+        })
+
+    def _fail(self, stderr, stdout=""):
+        done = argparse.Namespace(returncode=1, stdout=stdout, stderr=stderr)
+        with patch.object(rs.subprocess, "run", return_value=done):
+            with self.assertRaises(rs.GhError) as ctx:
+                rs.gh_api("repos/o/r")
+        return ctx.exception
+
+    def test_status_is_read_from_the_http_marker(self):
+        for status, message in (
+            (401, "Bad credentials"),
+            (403, "Resource not accessible by integration"),
+            (404, "Not Found"),
+            (422, "Validation Failed"),
+            (429, "Too Many Requests"),
+            (502, "Server Error"),
+        ):
+            with self.subTest(status=status):
+                e = self._fail(f"gh: {message} (HTTP {status})",
+                               self._body(message, status))
+                self.assertEqual(e.status, status)
+                self.assertEqual(e.message, message)
+
+    def test_a_403_whose_text_contains_404_stays_403(self):
+        e = self._fail(
+            "gh: Upgrade to see ruleset 404400 (HTTP 403)",
+            self._body("Upgrade to see ruleset 404400", 403),
+        )
+        self.assertEqual(e.status, 403)
+
+    def test_a_404_whose_text_contains_403_stays_404(self):
+        # The old substring scan tried 403 before 404, so this read as a skip
+        # where the readers mean "disabled".
+        e = self._fail(
+            "gh: No ruleset 4031 (HTTP 404)", self._body("No ruleset 4031", 404),
+        )
+        self.assertEqual(e.status, 404)
+
+    def test_the_marker_is_the_one_that_ends_the_line(self):
+        # The message is the server's text and could quote a status of its own.
+        e = self._fail(
+            "gh: upstream said (HTTP 404) for this token (HTTP 403)\n"
+            "gh: This API operation needs the \"admin:org\" scope."
+        )
+        self.assertEqual(e.status, 403)
+
+    def test_a_502_whose_body_contains_404_is_not_a_404(self):
+        e = self._fail("gh: HTTP 502", "<html>upstream 404 page</html>")
+        self.assertEqual(e.status, 502)
+
+    def test_status_falls_back_to_the_json_body(self):
+        e = self._fail("", self._body("Not Found", 404))
+        self.assertEqual(e.status, 404)
+        self.assertEqual(e.message, "Not Found")
+
+    def test_no_marker_gives_none(self):
+        # A connection failure names no status; digits in it are not one
+        # ("40412" holds "404").
+        e = self._fail(
+            "error connecting to api.github.com: read udp "
+            "10.0.0.5:40412->10.0.0.53:53: i/o timeout"
+        )
+        self.assertIsNone(e.status)
+
+    def test_a_non_numeric_body_status_gives_none(self):
+        e = self._fail("", json.dumps({"message": "odd", "status": "teapot"}))
+        self.assertIsNone(e.status)
+
+    def test_a_secondary_rate_limit_403_becomes_429(self):
+        message = ("You have exceeded a secondary rate limit. Please wait a few "
+                   "minutes before you try again.")
+        e = self._fail(f"gh: {message} (HTTP 403)", self._body(message, 403))
+        self.assertEqual(e.status, rs.RATE_LIMITED_STATUS)
+        self.assertEqual(e.status, 429)
+        self.assertEqual(e.message, message)
+
+    def test_a_primary_rate_limit_403_becomes_429(self):
+        message = "API rate limit exceeded for installation."
+        e = self._fail(f"gh: {message} (HTTP 403)", self._body(message, 403))
+        self.assertEqual(e.status, 429)
+
+    def test_rate_limit_is_matched_in_any_case(self):
+        e = self._fail("gh: API Rate Limit Exceeded (HTTP 403)")
+        self.assertEqual(e.status, 429)
+
+    def _throttled(self):
+        message = "You have exceeded a secondary rate limit."
+        return argparse.Namespace(
+            returncode=1, stdout=self._body(message, 403),
+            stderr=f"gh: {message} (HTTP 403)",
+        )
+
+    def test_a_plain_403_is_still_a_skip_for_the_readers(self):
+        message = "Resource not accessible by integration"
+        done = argparse.Namespace(
+            returncode=1, stdout=self._body(message, 403),
+            stderr=f"gh: {message} (HTTP 403)",
+        )
+        with patch.object(rs.subprocess, "run", return_value=done):
+            self.assertIsNone(rs.read_codeql_default_setup("o/r"))
+            self.assertIsNone(rs.read_fork_approval("o/r"))
+            self.assertIsNone(rs.read_vulnerability_alerts("o/r"))
+
+    def test_a_throttled_read_raises_instead_of_skipping(self):
+        # Each of these answers None (a skip) on a plain 403. Throttled, that
+        # would be a plan that exits 0 having read nothing.
+        for reader in (rs.read_codeql_default_setup, rs.read_fork_approval,
+                       rs.read_vulnerability_alerts):
+            with self.subTest(reader=reader.__name__):
+                with patch.object(rs.subprocess, "run",
+                                  return_value=self._throttled()):
+                    with self.assertRaises(rs.GhError) as ctx:
+                        reader("o/r")
+                self.assertEqual(ctx.exception.status, 429)
+
+    def test_a_throttled_plan_is_an_error_not_a_skip(self):
+        # Every read throttled: the repo is one error record, so `diff` exits 2.
+        settings = {"actions": {"fork_pr_approval": "all_external_contributors"}}
+        with patch.object(rs.subprocess, "run", return_value=self._throttled()):
+            records = rs.plan_repo_records("o/r", settings)
+        self.assertTrue(records)
+        self.assertEqual({r["status"] for r in records}, {"error"})
+
+
 POLICY_CFG = {
     "name": "plugin-runtime-review: allow pull_request_target",
     "enforcement": "active",
