@@ -1360,5 +1360,29 @@ class DiffJobsShapeTests(unittest.TestCase):
                 self.assertNotIn("--jobs", argv)
 
 
+class BoundedJobsTests(unittest.TestCase):
+    """A hung `gh` call must not hold a runner for GitHub's default 6 hours,
+    and the log must show which repo it hung on."""
+
+    def setUp(self):
+        self.doc = load_workflow(WORKFLOW)
+
+    def test_plan_drift_and_unreviewed_apply_have_a_short_time_limit(self):
+        # The slowest run of this workflow on record took 4.7 minutes, all
+        # jobs together. The limit sits well above that and far below 360.
+        for job in (PLAN_JOB, DRIFT_JOB, AUTO_JOB):
+            with self.subTest(job=job):
+                limit = self.doc["jobs"][job].get("timeout-minutes")
+                self.assertIsInstance(limit, int)
+                self.assertGreaterEqual(limit, 10)
+                self.assertLessEqual(limit, 30)
+
+    def test_engine_output_is_unbuffered_in_every_job(self):
+        self.assertEqual(self.doc.get("env", {}).get("PYTHONUNBUFFERED"), "1")
+        for job_id, job in self.doc["jobs"].items():
+            with self.subTest(job=job_id):
+                self.assertNotIn("PYTHONUNBUFFERED", job.get("env") or {})
+
+
 if __name__ == "__main__":
     unittest.main()
