@@ -9,8 +9,9 @@ change to fleet.yml, a workflow or that table that breaks the rule turns red
 here. They fail closed: a trigger, ruleset or section they cannot find is a
 failure, not a skip.
 
-Nothing they check is enforced on GitHub while the repo is private (rulesets
-answer 403); the declaration is kept anyway, per ADR 0002.
+GitHub enforces the required checks because the repo is public. Private and
+without GitHub Pro, rulesets answer 403 and nothing is enforced; the
+declaration is kept either way, per ADR 0002.
 """
 
 import re
