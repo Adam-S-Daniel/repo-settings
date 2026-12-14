@@ -1,6 +1,6 @@
 {
   "registry": "Adam-S-Daniel/adam-agentskills",
-  "ref": "2caa099eb55e95ab09d5a92970ff30f79c1e9d90",
+  "ref": "6f8edbd69bf05e6a184ba9e2128711dd149426e7",
   "bundles": [
     "adam-anything-anywhere",
     "adam-coding-anywhere"
@@ -18,7 +18,7 @@
     "adam-coding-anywhere/review-bash-ci-reliability": "sha256:fc025b6ccc11282445b6ce1a465b1e80e2fbcbca3cbb66fc9ee1cdfce04dfe2c",
     "adam-coding-anywhere/skills-doctor": "sha256:ec87d6bfa64268bca0231d55ebf892d8daecd62250c40af2784de1e79f821b24",
     "adam-coding-anywhere/vendor-release-impact-issues": "sha256:7c29bc5f0dc5f34ce510d9a98381d97eb6aa5528e28d903dbd8c304a12b10af1",
-    "adam-coding-anywhere/workflow-path-audit": "sha256:5a382854b1931ea165ffe920589d04ae89b66c72a642f10151f774ccd23aac73"
+    "adam-coding-anywhere/workflow-path-audit": "sha256:14a34e175ffb1e2ce205a68949987fadd97a4f244fe8c6ae53dda35f7ee22f03"
   },
-  "generated_from": "2caa099eb55e95ab09d5a92970ff30f79c1e9d90"
+  "generated_from": "6f8edbd69bf05e6a184ba9e2128711dd149426e7"
 }
