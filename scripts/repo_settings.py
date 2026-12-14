@@ -236,6 +236,12 @@ def gh_client_error_status(message: str) -> int | None:
     return status
 
 
+# The longest one `gh api` call may take. A healthy call answers in about a
+# second; without a limit one hung connection held a plan until the job's
+# own timeout, with nothing in the log to say which repo.
+GH_API_TIMEOUT_SECONDS = 60
+
+
 def gh_api(path: str, method: str = "GET", body: dict | None = None,
            api_version: str | None = None) -> Any:
     """Call `gh api`. Return parsed JSON (or None for empty). Raise GhError on
@@ -250,7 +256,17 @@ def gh_api(path: str, method: str = "GET", body: dict | None = None,
     if body is not None:
         cmd += ["--input", "-"]
         stdin = json.dumps(body)
-    proc = subprocess.run(cmd, input=stdin, capture_output=True, text=True)
+    try:
+        proc = subprocess.run(cmd, input=stdin, capture_output=True, text=True,
+                              timeout=GH_API_TIMEOUT_SECONDS, check=False)
+    except subprocess.TimeoutExpired:
+        # No status: GitHub never answered. For a read this is "could not
+        # ask" like any other error. For a write it means "unknown": the
+        # request may have landed. apply records it as an error (exit 2) and
+        # moves on; every write is a PUT/PATCH or a create the engine finds
+        # by name, so the next plan's fresh read shows whether it landed.
+        raise GhError(None, f"gh api {method} {path} gave no answer in "
+                            f"{GH_API_TIMEOUT_SECONDS} s (a write may have landed)") from None
     out = proc.stdout.strip()
     err = proc.stderr.strip()
     if proc.returncode != 0:
