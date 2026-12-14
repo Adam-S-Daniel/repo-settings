@@ -1248,7 +1248,7 @@ def drift_script_run(script, pr_rc, base_rc=0, base_same=False, fetch_rc=0):
         env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "OWNER": "example",
                "BASE_SHA": FAKE_SHA, "RUNNER_TEMP": str(runner_temp)}
         proc = subprocess.run(["bash", "-e", "-c", script], cwd=tmp, env=env,
-                              capture_output=True, text=True, timeout=30)
+                              capture_output=True, text=True, timeout=30, check=False)
         made = calls.read_text().splitlines() if calls.exists() else []
         return proc, made
 
