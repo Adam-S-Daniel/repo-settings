@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -1093,6 +1094,151 @@ class FaultIsolationTests(unittest.TestCase):
                 result = rs.cmd_diff(ns)
         self.assertEqual(result, 2)
         self.assertEqual(mock_plan.call_count, 2)
+
+
+class DiffJobsTests(unittest.TestCase):
+    """`diff --jobs N` plans up to N repos at once and reports exactly what the
+    one-at-a-time loop reports: same order, same exit code, same changes file.
+    No sleeps: the tests order the plans with events."""
+
+    CONFIG = (
+        'repos:\n'
+        '  - name: o/repo1\n    manage: ["all"]\n'
+        '  - name: o/unmanaged\n    manage: []\n'
+        '  - name: o/repo2\n    manage: ["all"]\n'
+        '  - name: o/repo3\n    manage: ["all"]\n'
+    )
+
+    def setUp(self):
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".yml", delete=False) as fh:
+            fh.write(self.CONFIG)
+        self.config = fh.name
+        self.addCleanup(os.remove, self.config)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    @staticmethod
+    def _error(repo):
+        return {"setting": "repo", "status": "error", "current": None,
+                "desired": None, "note": f"could not read {repo}"}
+
+    def _diff(self, plan, **ns):
+        """Run cmd_diff with plan_repo replaced; return (rc, stdout, changes)."""
+        changes = Path(self.tmp.name, "changes.json")
+        args = argparse.Namespace(config=self.config, repo=None, owner=None,
+                                  changes_json=str(changes), **ns)
+        out = io.StringIO()
+        with patch.object(rs, "plan_repo", side_effect=plan), \
+                contextlib.redirect_stdout(out):
+            rc = rs.cmd_diff(args)
+        return rc, out.getvalue(), json.loads(changes.read_text(encoding="utf-8"))
+
+    def test_report_is_in_config_order_when_the_first_repo_finishes_last(self):
+        others_done = threading.Barrier(2, timeout=30)
+        first_may_finish = threading.Event()
+        finished = []
+        lock = threading.Lock()
+
+        def plan(repo, _settings):
+            if repo == "o/repo1":
+                # Held until both later repos have been planned.
+                self.assertTrue(first_may_finish.wait(timeout=30))
+            else:
+                others_done.wait()
+            with lock:
+                finished.append(repo)
+                if len(finished) == 2:
+                    first_may_finish.set()
+            return [self._error(repo)]
+
+        rc, out, changes = self._diff(plan, jobs=3)
+        self.assertEqual(finished[-1], "o/repo1")
+        self.assertEqual(rc, 2)
+        order = ["o/repo1", "o/unmanaged", "o/repo2", "o/repo3"]
+        self.assertEqual(
+            [line for line in out.splitlines() if line in order], order,
+        )
+        self.assertEqual([c["repo"] for c in changes],
+                         ["o/repo1", "o/repo2", "o/repo3"])
+
+    def test_output_is_identical_to_one_at_a_time(self):
+        def plan(repo, _settings):
+            if repo == "o/repo2":
+                raise rs.GhError(404, "Not Found")
+            if repo == "o/repo3":
+                return [self._error(repo)]
+            return []
+
+        sequential = self._diff(plan, jobs=1)
+        for jobs in (2, 4, 16):
+            with self.subTest(jobs=jobs):
+                self.assertEqual(self._diff(plan, jobs=jobs), sequential)
+
+    def test_one_failing_repo_is_exit_2_and_the_rest_still_render(self):
+        def plan(repo, _settings):
+            if repo == "o/repo1":
+                raise rs.GhError(404, "Not Found")
+            return []
+
+        rc, out, changes = self._diff(plan, jobs=4)
+        self.assertEqual(rc, 2)
+        for repo in ("o/repo1", "o/unmanaged", "o/repo2", "o/repo3"):
+            self.assertIn(f"\n{repo}\n", out)
+        self.assertEqual([(c["repo"], c["status"]) for c in changes],
+                         [("o/repo1", "error")])
+
+    def test_exit_codes_match_the_loop(self):
+        drift = {"setting": "actions.sha_pinning_required", "status": "drift",
+                 "current": False, "desired": True, "_writer": ("sha", None, True)}
+        for expected, records in ((0, []), (1, [drift])):
+            with self.subTest(expected=expected):
+                rc, _out, _changes = self._diff(
+                    lambda _repo, _settings, r=records: copy.deepcopy(r), jobs=4,
+                )
+                self.assertEqual(rc, expected)
+
+    def test_an_unexpected_exception_still_propagates(self):
+        # Only GhError becomes an error record, with or without threads. A
+        # swallowed KeyError would be a repo silently missing from the report.
+        def plan(repo, _settings):
+            if repo == "o/repo2":
+                raise KeyError("private")
+            return []
+
+        with self.assertRaises(KeyError):
+            self._diff(plan, jobs=4)
+
+    def test_jobs_1_and_no_jobs_never_build_an_executor(self):
+        boom = AssertionError("jobs=1 must plan in the loop")
+        with patch.object(rs, "ThreadPoolExecutor", side_effect=boom):
+            self.assertEqual(self._diff(lambda _r, _s: [], jobs=1)[0], 0)
+            # A caller that builds its own Namespace, as older tests do.
+            self.assertEqual(self._diff(lambda _r, _s: [])[0], 0)
+
+    def test_jobs_above_1_plans_with_that_many_workers(self):
+        with patch.object(rs, "ThreadPoolExecutor",
+                          wraps=rs.ThreadPoolExecutor) as pool:
+            self.assertEqual(self._diff(lambda _r, _s: [], jobs=4)[0], 0)
+        pool.assert_called_once_with(max_workers=4)
+
+    def test_jobs_is_clamped(self):
+        for given, expected in ((1, 1), (4, 4), (0, 1), (-3, 1), (16, 16),
+                                (99, rs.MAX_DIFF_JOBS), (None, 1), ("4", 1),
+                                (True, 1)):
+            with self.subTest(given=given):
+                self.assertEqual(rs.diff_jobs(argparse.Namespace(jobs=given)), expected)
+        self.assertEqual(rs.diff_jobs(argparse.Namespace()), 1)
+
+    def _parsed(self, *argv):
+        with patch.object(sys, "argv", ["repo_settings.py", "diff", "--config",
+                                        self.config, *argv]), \
+                patch.object(rs, "cmd_diff", return_value=0) as cmd:
+            self.assertEqual(rs.main(), 0)
+        return cmd.call_args.args[0]
+
+    def test_cli_defaults_to_one_at_a_time(self):
+        self.assertEqual(self._parsed().jobs, 1)
+        self.assertEqual(self._parsed("--jobs", "4").jobs, 4)
 
 
 ROSTER_APP_ID = 5116415

@@ -1320,5 +1320,45 @@ class SelfCheckScriptTests(unittest.TestCase):
         self.assertRefused(self.run_check(json.dumps(GOOD_ENV), ""))
 
 
+def subcommand_argvs(doc, subcommand):
+    """(job id, argv tokens) for every step running `repo_settings.py <subcommand>`."""
+    return [(job_id, shlex.split(step["run"], comments=True))
+            for job_id, job in doc["jobs"].items()
+            for step in job.get("steps") or []
+            if runs_subcommand(step, subcommand)]
+
+
+class DiffJobsShapeTests(unittest.TestCase):
+    """Every `diff` the workflow runs plans four repos at once, and no `apply`
+    plans ahead: an apply reads a repo immediately before it writes to it,
+    which is what `--refuse-weakening` classifies on."""
+
+    # Measured 2026-12-14 with the owner's token: 4 workers 18 s, 8 workers
+    # 10 s, against 126 s one at a time. 4 is the cautious half, chosen before
+    # any run under an App installation token. Raise it only with a run that
+    # shows no "rate limit" in the plan log at the higher number.
+    JOBS = "4"
+
+    def setUp(self):
+        self.doc = load_workflow(WORKFLOW)
+
+    def test_every_diff_passes_the_same_literal_jobs(self):
+        diffs = subcommand_argvs(self.doc, "diff")
+        self.assertEqual(sorted(job for job, _ in diffs),
+                         sorted([PLAN_JOB] * len(OWNERS) + [DRIFT_JOB]))
+        for job, argv in diffs:
+            with self.subTest(job=job):
+                self.assertEqual(argv.count("--jobs"), 1)
+                # A literal, never an expression or a variable.
+                self.assertEqual(argv[argv.index("--jobs") + 1], self.JOBS)
+
+    def test_no_apply_passes_jobs(self):
+        applies = subcommand_argvs(self.doc, "apply")
+        self.assertTrue(applies)
+        for job, argv in applies:
+            with self.subTest(job=job):
+                self.assertNotIn("--jobs", argv)
+
+
 if __name__ == "__main__":
     unittest.main()
