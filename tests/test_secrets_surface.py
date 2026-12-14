@@ -170,6 +170,48 @@ class SecretWriteTests(unittest.TestCase):
         self.assertNotIn("example-person-beta", cm.exception.message)
         self.assertEqual(cm.exception.status, 422)
 
+    def _status_of(self, stderr):
+        with patch.dict(os.environ, {NAME: VALUE}), self._run(1, stderr), \
+                self.assertRaises(rs.GhError) as cm:
+            rs.write_fanout_copy(REPO, NAME)
+        return cm.exception
+
+    def test_status_is_read_from_gh_exact_marker(self):
+        # The forms go-gh's HTTPError.Error() prints, behind gh's own prefix.
+        url = "https://api.github.com/repos/o/r/actions/secrets/public-key"
+        cases = {
+            f"failed to fetch public key: HTTP 404: Not Found ({url})": 404,
+            f"failed to fetch public key: HTTP 403 ({url})": 403,
+            f'failed to set secret "{NAME}": HTTP 422: Bad value ({url})': 422,
+            f"failed to fetch public key: HTTP 502 ({url})": 502,
+        }
+        for stderr, status in cases.items():
+            with self.subTest(stderr=stderr):
+                self.assertEqual(self._status_of(stderr).status, status)
+
+    def test_digits_that_are_not_a_status_are_ignored(self):
+        # The old digit scan read 404 out of a port, an id or a host name.
+        for stderr in ("dial tcp 10.0.0.1:4040: connection refused",
+                       "could not resolve host api-403.example.com",
+                       "error connecting to installation 4220022"):
+            with self.subTest(stderr=stderr):
+                self.assertIsNone(self._status_of(stderr).status)
+
+    def test_a_rate_limit_is_429_whatever_code_it_came_with(self):
+        err = self._status_of("failed to fetch public key: HTTP 403: API rate "
+                              "limit exceeded for installation ID 1 (https://x)")
+        self.assertEqual(err.status, rs.RATE_LIMITED_STATUS)
+
+    def test_a_status_inside_the_value_is_neither_read_nor_leaked(self):
+        # A value that itself looks like a status is redacted before parsing.
+        secret = "HTTP 404: not-a-status"
+        with patch.dict(os.environ, {NAME: secret}), \
+                self._run(1, f"failed: echoed {secret}"), \
+                self.assertRaises(rs.GhError) as cm:
+            rs.write_fanout_copy(REPO, NAME)
+        self.assertIsNone(cm.exception.status)
+        self.assertNotIn("not-a-status", cm.exception.message)
+
     def test_apply_record_dispatches_the_secret_writer(self):
         with patch.object(rs, "write_fanout_copy") as write:
             rs.apply_record(REPO, {"_writer": ("secret", NAME, SOURCE_TS)})

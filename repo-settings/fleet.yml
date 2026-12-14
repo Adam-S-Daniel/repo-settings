@@ -797,6 +797,14 @@ repos:
     manage: ["all"]
     overrides: { ruleset: { enabled: false } }
 
+  # ARCHIVED from the start: it holds scratch-claude-001's branches, moved
+  # there when the owner retired that repo (commit f4350f7). GitHub refuses
+  # settings changes on an archived repo, so, as for GHA-bench, `manage: []`
+  # declares it (`coverage` counts it, and issue 263's nudge stops naming it)
+  # without planning anything against it.
+  - name: Adam-S-Daniel/hamhock-arcade
+    manage: []
+
   # --- forks: excluded (upstream workflows should not be hardened downstream) ---
   - name: Adam-S-Daniel/OctopusDeploy-Api
     manage: []

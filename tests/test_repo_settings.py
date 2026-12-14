@@ -1676,7 +1676,7 @@ class AdminBypassFleetConfigTests(unittest.TestCase):
                     {k: v for k, v in none.items() if k != "bypass_actors"},
                 )
             checked += 1
-        self.assertEqual(checked, 26)
+        self.assertEqual(checked, 27)
 
 
 class BypassUnknownTests(unittest.TestCase):
@@ -4606,6 +4606,9 @@ class MigrationLeavesDiffUnchangedTests(unittest.TestCase):
         "Adam-S-Daniel/agentskills", "Adam-S-Daniel/GHA-bench",
         "Adam-S-Daniel/OctopusDeploy-Api", "Adam-S-Daniel/SonosAmpJuicePi",
     }
+    # Declared with `manage: []` after the migration: no legacy counterpart,
+    # and the legacy loop read `manage: []` as `manage: false` either way.
+    EMPTY_SINCE = {"Adam-S-Daniel/hamhock-arcade"}
     # Since issue #88 these manage `labels` only, not nothing.
     LABELS_ONLY = {
         "Adam-S-Daniel/cms-platform", "Adam-S-Daniel/adamdaniel.ai",
@@ -4672,7 +4675,7 @@ class MigrationLeavesDiffUnchangedTests(unittest.TestCase):
         for entry in cfg["repos"]:
             by_value.setdefault(tuple(entry["manage"]), set()).add(entry["name"])
         self.assertEqual(set(by_value), {("all",), (), ("labels", "secrets")})
-        self.assertEqual(by_value[()], self.WERE_FALSE)
+        self.assertEqual(by_value[()], self.WERE_FALSE | self.EMPTY_SINCE)
         self.assertEqual(by_value[("labels", "secrets")], self.LABELS_ONLY)
         self.assertEqual(len(by_value[("all",)]), 22)
 
