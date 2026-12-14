@@ -931,15 +931,56 @@ jobs:
           permission-metadata: read
           permission-secrets: read
 
+      # Red only when the plan could not ask (exit 2) or when the fleet drifts
+      # from main's settings too: drift this PR did not cause. Drift that this
+      # PR's own fleet.yml change explains is what merging it will apply, so
+      # it is a notice, not a failure (owner's decision, 2026-12-14, issue 265
+      # item f2). The summary step below shows that drift either way.
+      #
+      # "Did this PR cause it" is answered by planning again with main's
+      # fleet.yml (the PR's base commit), under this PR's engine: drift that
+      # remains there is not this PR's. A PR that leaves fleet.yml alone
+      # cannot cause drift, so any drift it sees is red without the second
+      # plan. BASE_SHA comes through env, never interpolated into the script.
       - name: Drift report
+        id: drift_report
         env:
           GH_TOKEN: ${{ steps.token.outputs.token }}
           OWNER: ${{ matrix.owner }}
-        run: python scripts/repo_settings.py diff --config repo-settings/fleet.yml --owner "$OWNER" --jobs 8 --changes-json changes.json
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -uo pipefail
+          rc=0
+          python scripts/repo_settings.py diff --config repo-settings/fleet.yml --owner "$OWNER" \
+            --jobs 8 --changes-json changes.json || rc=$?
+          case "$rc" in
+            0) exit 0 ;;
+            1) ;;
+            *) echo "::error::The drift report could not ask (exit $rc)."; exit "$rc" ;;
+          esac
+          base="${RUNNER_TEMP:-/tmp}/base-fleet.yml"
+          if ! git fetch --no-tags --depth=1 origin "$BASE_SHA" \
+              || ! git show "$BASE_SHA:repo-settings/fleet.yml" > "$base"; then
+            echo "::error::Could not read main's fleet.yml to tell this PR's drift from other drift."
+            exit 2
+          fi
+          if cmp -s "$base" repo-settings/fleet.yml; then
+            echo "::error::Drift, and this PR does not change repo-settings/fleet.yml, so it is not this PR's drift."
+            exit 1
+          fi
+          base_rc=0
+          echo "::group::Plan with main's fleet.yml"
+          python scripts/repo_settings.py diff --config "$base" --owner "$OWNER" --jobs 8 || base_rc=$?
+          echo "::endgroup::"
+          case "$base_rc" in
+            0) echo "::notice::All drift for $OWNER comes from this PR's fleet.yml change; merging it applies that change." ;;
+            1) echo "::error::$OWNER drifts from main's fleet.yml too: drift this PR did not cause."; exit 1 ;;
+            *) echo "::error::The plan with main's fleet.yml could not ask (exit $base_rc)."; exit "$base_rc" ;;
+          esac
 
       # The same summary and notices the plan job writes, so a PR shows what
       # merging it would ask the reviewer to approve. Runs after a red drift
-      # report (drift is red by design here) and may not fail the job.
+      # report too, and may not fail the job.
       - name: Summarize planned changes
         if: ${{ !cancelled() && hashFiles('changes.json') != '' }}
         continue-on-error: true

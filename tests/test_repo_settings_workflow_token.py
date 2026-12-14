@@ -1213,6 +1213,100 @@ class PlanStepScriptTests(unittest.TestCase):
                     self.assertNotIn("drift=", output)
 
 
+
+def drift_script_run(script, pr_rc, base_rc=0, base_same=False, fetch_rc=0):
+    """Run the drift step's real script under `bash -e` with a stub `python`
+    (exit `pr_rc` for the PR's fleet.yml, `base_rc` for main's) and a stub
+    `git` that serves main's fleet.yml. Returns (process, python calls)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        (tmp / "repo-settings").mkdir()
+        (tmp / "repo-settings" / "fleet.yml").write_text("pr: settings\n")
+        base_text = "pr: settings\n" if base_same else "main: settings\n"
+        calls = tmp / "calls"
+        bin_dir = tmp / "bin"
+        bin_dir.mkdir()
+        py = bin_dir / "python"
+        py.write_text(
+            "#!/bin/sh\n"
+            f'echo "$*" >> "{calls}"\n'
+            'case "$*" in *"--config repo-settings/fleet.yml"*) '
+            f"exit {pr_rc} ;; esac\n"
+            f"exit {base_rc}\n"
+        )
+        git = bin_dir / "git"
+        git.write_text(
+            "#!/bin/sh\n"
+            f'if [ "$1" = fetch ]; then exit {fetch_rc}; fi\n'
+            f"if [ \"$1\" = show ]; then printf '%s' '{base_text}'; exit 0; fi\n"
+            "exit 1\n"
+        )
+        for f in (py, git):
+            f.chmod(0o755)
+        runner_temp = tmp / "runner_temp"
+        runner_temp.mkdir()
+        env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "OWNER": "example",
+               "BASE_SHA": FAKE_SHA, "RUNNER_TEMP": str(runner_temp)}
+        proc = subprocess.run(["bash", "-e", "-c", script], cwd=tmp, env=env,
+                              capture_output=True, text=True, timeout=30, check=False)
+        made = calls.read_text().splitlines() if calls.exists() else []
+        return proc, made
+
+
+class DriftStepScriptTests(unittest.TestCase):
+    """Runs the drift step's real script. It is red only when the plan could
+    not ask, or when the fleet drifts from main's fleet.yml too (drift this
+    PR did not cause); drift the PR's own fleet.yml change explains is a
+    notice (owner's decision, issue 265 item f2)."""
+
+    def setUp(self):
+        steps = load_workflow(WORKFLOW)["jobs"][DRIFT_JOB]["steps"]
+        self.script = next(s for s in steps if s.get("id") == "drift_report")["run"]
+
+    def test_no_drift_is_green_and_plans_once(self):
+        proc, calls = drift_script_run(self.script, pr_rc=0)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(len(calls), 1)
+
+    def test_drift_the_prs_own_change_explains_is_a_green_notice(self):
+        proc, calls = drift_script_run(self.script, pr_rc=1, base_rc=0)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("::notice::", proc.stdout)
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("--config repo-settings/fleet.yml", calls[1])
+        self.assertNotIn("--changes-json", calls[1])
+
+    def test_drift_that_main_has_too_is_red(self):
+        proc, _ = drift_script_run(self.script, pr_rc=1, base_rc=1)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("did not cause", proc.stdout)
+
+    def test_drift_on_a_pr_that_leaves_fleet_yml_alone_is_red_without_a_second_plan(self):
+        proc, calls = drift_script_run(self.script, pr_rc=1, base_same=True)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertEqual(len(calls), 1)
+
+    def test_could_not_ask_is_red_either_time(self):
+        for code in (2, 3, 127):
+            with self.subTest(plan="pr", code=code):
+                proc, _ = drift_script_run(self.script, pr_rc=code)
+                self.assertNotEqual(proc.returncode, 0, proc.stdout)
+            with self.subTest(plan="main", code=code):
+                proc, _ = drift_script_run(self.script, pr_rc=1, base_rc=code)
+                self.assertNotEqual(proc.returncode, 0, proc.stdout)
+
+    def test_unreadable_main_settings_is_red(self):
+        proc, calls = drift_script_run(self.script, pr_rc=1, fetch_rc=128)
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertEqual(len(calls), 1)
+
+    def test_base_sha_reaches_the_script_through_env_only(self):
+        step = next(s for s in load_workflow(WORKFLOW)["jobs"][DRIFT_JOB]["steps"]
+                    if s.get("id") == "drift_report")
+        self.assertNotIn("${{", step["run"])
+        self.assertEqual(step["env"]["BASE_SHA"],
+                         "${{ github.event.pull_request.base.sha }}")
+
 GOOD_ENV = {
     "name": ENVIRONMENT,
     "protection_rules": [
@@ -1354,9 +1448,12 @@ class DiffJobsShapeTests(unittest.TestCase):
                          sorted([PLAN_JOB] * len(OWNERS) + [DRIFT_JOB]))
         for job, argv in diffs:
             with self.subTest(job=job):
-                self.assertEqual(argv.count("--jobs"), 1)
+                # One `--jobs` per `diff` in the step (the drift step plans
+                # twice: with the PR's fleet.yml, then with main's).
+                self.assertEqual(argv.count("--jobs"), argv.count("diff"))
+                values = [argv[i + 1] for i, a in enumerate(argv) if a == "--jobs"]
                 # A literal, never an expression or a variable.
-                self.assertEqual(argv[argv.index("--jobs") + 1], self.JOBS)
+                self.assertEqual(set(values), {self.JOBS})
 
     def test_only_the_unreviewed_admin_apply_passes_jobs(self):
         applies = subcommand_argvs(self.doc, "apply")
