@@ -877,6 +877,10 @@ run_dated_phrasing() {
 # the runner step's env (the delivered workflow passes the job's token). Any
 # failure to check refuses: no node, no yaml package, the script stopping, or
 # an API answer it cannot use. It never passes a pin it did not check.
+# A repo whose own test suite runs this runner in a pull_request event sets
+# AGENT_CHECKS_RELEASE_AGE_API to a fixture file (its format is in the header of
+# action-release-age.js), or passes GH_TOKEN: an unauthenticated runner gets
+# HTTP 403 from the API, and the check then refuses (_agent-guidance#757, H10).
 release_age_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd) || release_age_dir=""
 
 # run_release_age <base> <head>
