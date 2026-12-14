@@ -1329,9 +1329,11 @@ def subcommand_argvs(doc, subcommand):
 
 
 class DiffJobsShapeTests(unittest.TestCase):
-    """Every `diff` the workflow runs plans four repos at once, and no `apply`
-    plans ahead: an apply reads a repo immediately before it writes to it,
-    which is what `--refuse-weakening` classifies on."""
+    """Every `diff` the workflow runs plans four repos at once, and so does the
+    unreviewed apply's read-ahead. That read-ahead only finds repos with
+    nothing to write: the engine reads a repo again immediately before writing
+    to it, which is what `--refuse-weakening` classifies on (ApplyJobsTests in
+    test_repo_settings.py). The reviewed apply reads one repo at a time."""
 
     # Measured 2026-12-14 with the owner's token: 4 workers 18 s, 8 workers
     # 10 s, against 126 s one at a time. 4 is the cautious half, chosen before
@@ -1352,12 +1354,18 @@ class DiffJobsShapeTests(unittest.TestCase):
                 # A literal, never an expression or a variable.
                 self.assertEqual(argv[argv.index("--jobs") + 1], self.JOBS)
 
-    def test_no_apply_passes_jobs(self):
+    def test_only_the_unreviewed_admin_apply_passes_jobs(self):
         applies = subcommand_argvs(self.doc, "apply")
         self.assertTrue(applies)
+        with_jobs = []
         for job, argv in applies:
-            with self.subTest(job=job):
-                self.assertNotIn("--jobs", argv)
+            if "--jobs" in argv:
+                with_jobs.append(job)
+                with self.subTest(job=job):
+                    self.assertEqual(argv.count("--jobs"), 1)
+                    self.assertEqual(argv[argv.index("--jobs") + 1], self.JOBS)
+                    self.assertIn("--refuse-weakening", argv)
+        self.assertEqual(with_jobs, [AUTO_JOB])
 
 
 class BoundedJobsTests(unittest.TestCase):
