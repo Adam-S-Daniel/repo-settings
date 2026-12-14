@@ -70,14 +70,15 @@ The sanctioned patterns
   consumers read from that branch. No ruleset changes.
 - **The rare bot that must write to the default branch**: declare its service
   identity as a ruleset bypass actor in `fleet.yml` (per-repo `bypass_actors:`
-  override; `defaults:`-level only for a fleet-standard bot like
-  agents-md-sync) so the grant is auditable and drift-checked. Never
+  override; `defaults:`-level only for a fleet-standard bot, of which there
+  are none today) so the grant is auditable and drift-checked. Never
   hand-grant bypass in the UI — the drift report flags it.
 - **PR + auto-merge is not a sanctioned bot-write path** in this fleet,
   except where an ADR declares it: skills-evals' roster PR
   ([ADR 0003](docs/decisions/0003-scope-skills-evals-roster-auto-merge-as-declared-exception.md))
   and the eval loop's gated PRs in skills-evals, adam-agentskills and
-  _agent-guidance ([ADR 0012](docs/decisions/0012-eval-loop-prs-auto-merge-as-a-declared-exception.md)).
+  _agent-guidance ([ADR 0012](docs/decisions/0012-eval-loop-prs-auto-merge-as-a-declared-exception.md)), and the fleet sync's own deliveries
+  ([ADR 0021](docs/decisions/0021-deliver-the-fleet-sync-through-pull-requests-not-a-bypass.md)).
 
 ## Local use
 

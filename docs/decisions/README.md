@@ -90,7 +90,7 @@ Optional sections for high-impact decisions:
 
 | ADR | Title | Status |
 |-----|-------|--------|
-| [0001](0001-bot-writes-results-branch-or-declared-bypass.md) | Route bot writes to results branches; declare rare ruleset bypasses in fleet.yml | Accepted |
+| [0001](0001-bot-writes-results-branch-or-declared-bypass.md) | Route bot writes to results branches; declare rare ruleset bypasses in fleet.yml | Accepted; amended by 0021 (2026-12-14) |
 | [0002](0002-declare-dependabot-security-settings-including-the-unenforceable-one.md) | Manage Dependabot security settings as fleet code, including one the engine can never apply | Accepted |
 | [0003](0003-scope-skills-evals-roster-auto-merge-as-declared-exception.md) | Scope skills-evals' roster auto-merge as a declared exception to ADR 0001 | Superseded in part (2026-09-29): GitHub App replaced GITHUB_TOKEN |
 | [0004](0004-confine-roster-proposal-branch-to-the-roster-app.md) | Confine skills-evals' roster/proposal branch to the roster App with an extra ruleset | Accepted |
@@ -110,3 +110,4 @@ Optional sections for high-impact decisions:
 | [0018](0018-fleet-worker-fixture-prs-auto-merge-under-adr-0012.md) | Fleet worker fixture PRs in skills-evals auto-merge under ADR 0012 | Accepted |
 | [0019](0019-apply-tightening-changes-with-no-approval.md) | Apply changes that cannot reduce protection with no approval; review the rest | Accepted |
 | [0020](0020-fan-the-privacy-denylist-out-as-a-secrets-surface.md) | Fan the privacy denylist out as a `secrets` surface | Accepted |
+| [0021](0021-deliver-the-fleet-sync-through-pull-requests-not-a-bypass.md) | Deliver the fleet sync through pull requests, not a ruleset bypass | Accepted |

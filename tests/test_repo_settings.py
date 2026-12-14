@@ -790,13 +790,11 @@ class RequiredStatusChecksFleetConfigTests(unittest.TestCase):
                 # Its override also drops every `always` bypass (issue #93);
                 # AdminBypassFleetConfigTests pins what it renders instead.
                 continue
-            self.assertIn(
-                {
-                    "actor_type": "Integration",
-                    "actor_id": 4268639,
-                    "bypass_mode": "always",
-                },
-                body["bypass_actors"],
+            # docs/decisions/0021: the agents-md-sync App delivers through
+            # auto-merged PRs; no default-branch ruleset grants it a bypass.
+            self.assertNotIn(
+                4268639,
+                [a.get("actor_id") for a in body["bypass_actors"]],
                 msg=repo,
             )
 
@@ -1626,11 +1624,12 @@ class AdminBypassFleetConfigTests(unittest.TestCase):
 
     FLEET = Path(__file__).resolve().parent.parent / "repo-settings" / "fleet.yml"
     SELF = "Adam-S-Daniel/repo-settings"
-    # Every enabled default-branch ruleset rendered exactly this before the
-    # migration (admin_bypass: true plus the defaults' agents-md-sync grant).
-    PRE_MIGRATION_BYPASS = [
+    # Every enabled default-branch ruleset but this repo's renders exactly
+    # this: the admin role's `always` (admin_bypass: always, issue #93) and
+    # no bot. The agents-md-sync App's grant was removed by
+    # docs/decisions/0021.
+    RENDERED_BYPASS = [
         {"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"},
-        {"actor_id": 4268639, "actor_type": "Integration", "bypass_mode": "always"},
     ]
 
     def setUp(self):
@@ -1661,7 +1660,7 @@ class AdminBypassFleetConfigTests(unittest.TestCase):
             [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "pull_request"}],
         )
 
-    def test_other_repos_render_the_pre_migration_bypass(self):
+    def test_other_repos_render_only_the_admin_bypass(self):
         checked = 0
         for repo, t in self.targets.items():
             ruleset = t["declared"].get("ruleset") or {}
@@ -1669,7 +1668,7 @@ class AdminBypassFleetConfigTests(unittest.TestCase):
                 continue
             with self.subTest(repo=repo):
                 body = rs.build_ruleset_body(ruleset)
-                self.assertEqual(body["bypass_actors"], self.PRE_MIGRATION_BYPASS)
+                self.assertEqual(body["bypass_actors"], self.RENDERED_BYPASS)
                 # The key changes nothing else in the body.
                 none = rs.build_ruleset_body(dict(ruleset, admin_bypass="none"))
                 self.assertEqual(
@@ -1874,9 +1873,9 @@ class BypassModeFleetMigrationTests(unittest.TestCase):
                 with self.subTest(path=path, actor=actor):
                     self.assertIn(actor.get("bypass_mode"), rs.BYPASS_MODES)
                 elements += 1
-        # Guard against a walk that finds nothing: the defaults' agents-md-sync
-        # grant and the roster ruleset's two actors, at least.
-        self.assertGreaterEqual(elements, 3)
+        # Guard against a walk that finds nothing: the roster ruleset's two
+        # actors, at least (the defaults' list is empty, docs/decisions/0021).
+        self.assertGreaterEqual(elements, 2)
 
 
 

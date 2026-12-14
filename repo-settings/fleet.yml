@@ -292,17 +292,13 @@ defaults:
     # repo-settings overrides it to `pull_request` (see its element below).
     admin_bypass: always
     # Fleet-standard bot writers only (each with a justifying comment) -- the
-    # narrow exception to "declare bypass actors per-repo": these bots write
-    # the same managed file(s) to every fleet repo, so the grant IS the fleet
-    # default. Repo-specific bots go in that repo's overrides instead.
-    bypass_actors:
-      # agents-md-sync GitHub App (App id 4268639): pushes the managed
-      # AGENTS.md (+ CLAUDE.md bridge) directly to default branches. The
-      # PR-per-repo alternative produced unmergeable bot-PR spam fleet-wide
-      # (18 open PRs at the time of ADR 0001).
-      - actor_type: Integration
-        actor_id: 4268639
-        bypass_mode: always
+    # narrow exception to "declare bypass actors per-repo". Repo-specific bots
+    # go in that repo's overrides instead.
+    # why: none. The agents-md-sync App (App id 4268639) had an `always`
+    # bypass here; it now delivers through a PR per repo that merges itself
+    # once that repo's required checks pass, so a template change never
+    # lands past a consumer's checks (docs/decisions/0021, issue #277).
+    bypass_actors: []
 
 # Bot-write policy (issue #5; docs/decisions/0001): generated data (badges, run
 # summaries, dashboards) goes to a dedicated UNPROTECTED results branch -- the
@@ -310,10 +306,11 @@ defaults:
 # branch. The rare bot that truly must write to a default branch gets a
 # `bypass_actors` grant declared HERE (auditable, drift-checked): per-repo
 # overrides for repo-specific bots, `defaults:` only for a fleet-standard bot
-# that writes to every managed repo (currently agents-md-sync). Never a
+# that writes to every managed repo (none today: the agents-md-sync App
+# delivers through auto-merged PRs, docs/decisions/0021). Never a
 # hand-granted UI bypass. PR + auto-merge is not a sanctioned bot-write path in
-# this fleet (the cms-platform-managed repos, excluded here, use it by their
-# own design). skills-evals' weekly roster PR (docs/decisions/0003, as
+# this fleet except where an ADR declares it (0003, 0012, 0021; the
+# cms-platform-managed repos, excluded here, use it by their own design). skills-evals' weekly roster PR (docs/decisions/0003, as
 # amended 2026-09-29; issue #51) is opened and auto-merged by a dedicated
 # per-repo GitHub App behind the required `test` check, not by GITHUB_TOKEN.
 # The eval loop's gated PRs (fixtures in skills-evals, skill improvements and
@@ -798,11 +795,10 @@ repos:
         # admin merge a PR past the rules.
         # https://github.com/Adam-S-Daniel/repo-settings/issues/93
         admin_bypass: pull_request
-        # why: this element's array replaces the defaults' array (deep_merge
-        # replaces arrays), dropping agents-md-sync's `always` bypass here. It
-        # needs no bypass: _agent-guidance's scripts/sync.sh falls back to
-        # opening a PR with auto-merge armed when the direct push is rejected,
-        # so the managed AGENTS.md still lands, through this repo's checks.
+        # why: kept explicit although the defaults' list is now empty too
+        # (docs/decisions/0021): this repo must never inherit a bypass actor
+        # from `defaults:` (issue #93). The sync reaches it through an
+        # auto-merged PR, through this repo's checks, like every repo now.
         bypass_actors: []
 
   # --- scratch/experimental: Actions hardening only, no ruleset ---

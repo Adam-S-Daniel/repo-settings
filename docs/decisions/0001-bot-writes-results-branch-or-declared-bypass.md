@@ -1,6 +1,6 @@
 # 0001. Route bot writes to results branches; declare rare ruleset bypasses in fleet.yml
 
-- **Status:** Accepted
+- **Status:** Accepted; amended by 0021 (2026-12-14): the agents-md-sync App no longer has a bypass
 - **Date:** 2026-07-20
 - **Deciders:** Adam Daniel (decision delegated in issue #5)
 
