@@ -5,6 +5,7 @@ import copy
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -1877,6 +1878,133 @@ class BypassModeFleetMigrationTests(unittest.TestCase):
         self.assertGreaterEqual(elements, 3)
 
 
+
+class ApplyJobsTests(unittest.TestCase):
+    """`apply --jobs N` reads every repo first, N at a time, only to find the
+    ones with nothing to write. Every write still follows a fresh read of its
+    repo, made after the previous repo's writes, and the report, result file
+    and exit code match the one-at-a-time loop."""
+
+    CONFIG = DiffJobsTests.CONFIG
+
+    def setUp(self):
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".yml", delete=False) as fh:
+            fh.write(self.CONFIG)
+        self.config = fh.name
+        self.addCleanup(os.remove, self.config)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    @staticmethod
+    def _rec(status, setting="actions.sha_pinning_required", tag=None):
+        r = {"setting": setting, "status": status, "current": False,
+             "desired": True, "note": None}
+        if status == "drift":
+            r["_writer"] = ("sha", repr(tag), None)
+        return r
+
+    def _apply(self, plan, **ns):
+        """Run cmd_apply with plan_repo and apply_record replaced.
+        Return (rc, stdout, results, events)."""
+        events: list[tuple] = []
+        lock = threading.Lock()
+        result = Path(self.tmp.name, "result.json")
+
+        def planned(repo, settings):
+            with lock:
+                events.append(("read", repo, threading.current_thread() is threading.main_thread()))
+            return plan(repo, settings)
+
+        def write(repo, rec):
+            with lock:
+                events.append(("write", repo, rec["_writer"][1]))
+
+        ns.setdefault("dry_run", False)
+        args = argparse.Namespace(config=self.config, repo=None, owner=None,
+                                  cms_label_only=None, result_json=str(result), **ns)
+        out = io.StringIO()
+        with patch.object(rs, "plan_repo", side_effect=planned), \
+                patch.object(rs, "apply_record", side_effect=write), \
+                contextlib.redirect_stdout(out):
+            rc = rs.cmd_apply(args)
+        return rc, out.getvalue(), json.loads(result.read_text(encoding="utf-8")), events
+
+    def test_a_clean_repo_is_read_once_and_a_drifting_one_again_before_writing(self):
+        reads = {}
+
+        def plan(repo, _settings):
+            reads[repo] = reads.get(repo, 0) + 1
+            if repo == "o/repo2":
+                # The write must come from the fresh read, never the early one.
+                return [self._rec("drift", tag=f"read {reads[repo]}")]
+            return [self._rec("match"), self._rec("skipped", "x"), self._rec("advisory", "y")]
+
+        rc, _out, _results, events = self._apply(plan, jobs=4)
+        self.assertEqual(rc, 0)
+        self.assertEqual(reads, {"o/repo1": 1, "o/repo2": 2, "o/repo3": 1})
+        self.assertEqual([e for e in events if e[0] == "write"],
+                         [("write", "o/repo2", repr("read 2"))])
+        # The fresh read is made in the main loop, right before the write.
+        i = events.index(("write", "o/repo2", repr("read 2")))
+        self.assertEqual(events[i - 1], ("read", "o/repo2", True))
+
+    def test_every_write_follows_a_fresh_read_after_the_previous_repos_writes(self):
+        def plan(repo, _settings):
+            return [self._rec("drift", tag=repo)]
+
+        _rc, _out, _results, events = self._apply(plan, jobs=4)
+        serial = [e[:2] for e in events if e[0] == "write" or e[2]]
+        self.assertEqual(serial, [
+            ("read", "o/repo1"), ("write", "o/repo1"),
+            ("read", "o/repo2"), ("write", "o/repo2"),
+            ("read", "o/repo3"), ("write", "o/repo3"),
+        ])
+
+    def test_an_error_or_an_unknown_status_is_read_again(self):
+        for status in ("error", "something-new"):
+            with self.subTest(status=status):
+                reads = {}
+
+                def plan(repo, _settings, status=status, reads=reads):
+                    reads[repo] = reads.get(repo, 0) + 1
+                    if repo == "o/repo1" and reads[repo] == 1:
+                        return [self._rec(status)]
+                    return [self._rec("match")]
+
+                rc, _out, _results, _events = self._apply(plan, jobs=4)
+                self.assertEqual(rc, 0)
+                self.assertEqual(reads["o/repo1"], 2)
+                self.assertEqual(reads["o/repo3"], 1)
+
+    def test_output_matches_the_one_at_a_time_loop(self):
+        def plan(repo, _settings):
+            return {
+                "o/repo1": [self._rec("match")],
+                "o/repo2": [self._rec("drift", tag="r2"), self._rec("match", "x")],
+                "o/repo3": [self._rec("error", "repo")],
+            }[repo]
+
+        for refuse in (False, True):
+            with self.subTest(refuse_weakening=refuse):
+                one = self._apply(plan, jobs=1, refuse_weakening=refuse)
+                four = self._apply(plan, jobs=4, refuse_weakening=refuse)
+                self.assertEqual(one[:3], four[:3])
+                self.assertEqual([e for e in one[3] if e[0] == "write"],
+                                 [e for e in four[3] if e[0] == "write"])
+
+    def test_jobs_1_and_no_jobs_never_build_an_executor(self):
+        boom = AssertionError("jobs=1 must not plan ahead")
+        with patch.object(rs, "ThreadPoolExecutor", side_effect=boom):
+            self.assertEqual(self._apply(lambda _r, _s: [self._rec("match")], jobs=1)[0], 0)
+            self.assertEqual(self._apply(lambda _r, _s: [self._rec("match")])[0], 0)
+
+    def test_the_cli_takes_jobs_for_apply(self):
+        with patch.object(sys, "argv", ["repo_settings.py", "apply", "--config",
+                                        self.config, "--jobs", "4"]), \
+                patch.object(rs, "cmd_apply", return_value=0) as cmd:
+            self.assertEqual(rs.main(), 0)
+        self.assertEqual(cmd.call_args.args[0].jobs, 4)
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -3296,6 +3424,46 @@ class GhApiVersionHeaderTests(unittest.TestCase):
     def test_no_api_version_no_header(self):
         self.assertNotIn("-H", self._cmd())
 
+
+
+class GhApiTimeoutTests(unittest.TestCase):
+    """A hung `gh api` call ends after GH_API_TIMEOUT_SECONDS as a GhError
+    with no status, never as a hang or a traceback. subprocess.run is mocked
+    to raise; no process is started and nothing is signalled."""
+
+    def _timeout(self, **kwargs):
+        exc = subprocess.TimeoutExpired(cmd=["gh"], timeout=rs.GH_API_TIMEOUT_SECONDS)
+        with patch.object(rs.subprocess, "run", side_effect=exc) as run, \
+                self.assertRaises(rs.GhError) as ctx:
+            rs.gh_api("repos/o/r", **kwargs)
+        return run, ctx.exception
+
+    def test_every_call_carries_the_limit(self):
+        done = argparse.Namespace(returncode=0, stdout="{}", stderr="")
+        with patch.object(rs.subprocess, "run", return_value=done) as run:
+            rs.gh_api("repos/o/r")
+        self.assertEqual(run.call_args.kwargs["timeout"], rs.GH_API_TIMEOUT_SECONDS)
+        self.assertEqual(rs.GH_API_TIMEOUT_SECONDS, 60)
+
+    def test_a_timed_out_read_is_an_error_with_no_status(self):
+        _run, err = self._timeout()
+        self.assertIsNone(err.status)
+        self.assertIn("GET repos/o/r", err.message)
+
+    def test_a_timed_out_write_says_it_may_have_landed(self):
+        _run, err = self._timeout(method="PUT", body={"a": 1})
+        self.assertIsNone(err.status)
+        self.assertIn("may have landed", err.message)
+
+    def test_a_timed_out_read_is_an_error_record_not_a_skip(self):
+        # A None status matches none of the readers' 403/404 skip branches,
+        # so the plan records an error and diff exits 2.
+        exc = subprocess.TimeoutExpired(cmd=["gh"], timeout=rs.GH_API_TIMEOUT_SECONDS)
+        with patch.object(rs.subprocess, "run", side_effect=exc):
+            records = rs.plan_repo_records(
+                "o/r", {"actions": {"sha_pinning_required": True}})
+        self.assertTrue(records)
+        self.assertTrue(all(r["status"] == "error" for r in records), records)
 
 class GhApiErrorStatusTests(unittest.TestCase):
     """The status on a GhError is the one gh printed, read from its exact
