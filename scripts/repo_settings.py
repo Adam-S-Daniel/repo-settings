@@ -139,6 +139,7 @@ import os
 import re
 import subprocess
 import sys
+import traceback
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -4162,6 +4163,13 @@ def main() -> int:
             sys.stderr.write(f"{e.code}\n")
             return 2
         raise
+    except Exception:  # noqa: BLE001 -- the one crash boundary; see below
+        # Any other exception is a bug in the engine or a payload it did not
+        # expect (a KeyError, a TypeError). Left to Python it exits 1, which
+        # `diff` means as "drift" and the plan step turns into an apply. Print
+        # the traceback and exit 2, "could not ask", which fails the plan.
+        traceback.print_exc()
+        return 2
 
 
 if __name__ == "__main__":

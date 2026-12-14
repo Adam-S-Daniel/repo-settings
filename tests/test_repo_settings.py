@@ -5,6 +5,7 @@ import copy
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -1876,6 +1877,53 @@ class BypassModeFleetMigrationTests(unittest.TestCase):
         # grant and the roster ruleset's two actors, at least.
         self.assertGreaterEqual(elements, 3)
 
+
+
+class UnexpectedExceptionExitTests(unittest.TestCase):
+    """An engine crash must exit 2 ("could not ask"), never Python's default 1,
+    which `diff` means as "drift" and the plan step turns into an apply."""
+
+    ARGV = ("repo_settings.py", "diff", "--config", "unused.yml", "--owner", "o")
+
+    def _main(self, exc: BaseException) -> tuple[int, str]:
+        err = io.StringIO()
+        with patch.object(sys, "argv", list(self.ARGV)), \
+                patch.object(rs, "cmd_diff", side_effect=exc), \
+                contextlib.redirect_stderr(err):
+            rc = rs.main()
+        return rc, err.getvalue()
+
+    def test_an_unexpected_exception_exits_2_with_its_traceback(self):
+        for exc in (KeyError("private"), TypeError("boom"), RuntimeError("x")):
+            with self.subTest(exc=type(exc).__name__):
+                rc, err = self._main(exc)
+                self.assertEqual(rc, 2)
+                self.assertIn("Traceback", err)
+                self.assertIn(type(exc).__name__, err)
+
+    def test_gh_and_config_errors_still_exit_2(self):
+        self.assertEqual(self._main(rs.GhError(403, "nope"))[0], 2)
+        self.assertEqual(self._main(rs.ConfigError("error: refused"))[0], 2)
+
+    def test_an_interrupt_is_not_swallowed(self):
+        with self.assertRaises(KeyboardInterrupt):
+            self._main(KeyboardInterrupt())
+
+    def test_the_process_exits_2(self):
+        # The real interpreter exit code, which is what the plan step's
+        # `case "$rc"` reads. A child Python; nothing here sends a signal.
+        scripts = Path(__file__).resolve().parent.parent / "scripts"
+        code = (
+            "import sys; sys.path.insert(0, sys.argv[1]); import repo_settings as rs\n"
+            "def crash(_args): raise KeyError('private')\n"
+            "rs.cmd_diff = crash\n"
+            "sys.argv = ['repo_settings.py', 'diff', '--config', 'unused.yml']\n"
+            "sys.exit(rs.main())\n"
+        )
+        proc = subprocess.run([sys.executable, "-I", "-c", code, str(scripts)],
+                              capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIn("KeyError", proc.stderr)
 
 if __name__ == "__main__":
     unittest.main()
