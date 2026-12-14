@@ -146,8 +146,8 @@ jobs:
   plan:
     runs-on: ubuntu-latest
     # The longest plan job on record is under 4 minutes; GitHub's default
-    # limit is 6 hours. A plan that times out is not `success`, so it is
-    # treated like a failed one everywhere `needs.plan.result` is read.
+    # limit is 6 hours. A plan that times out is not `success`, and every
+    # branch below that applies outside the schedule requires `success`.
     timeout-minutes: 15
     if: ${{ github.event_name != 'pull_request' }}
     permissions:
@@ -409,8 +409,9 @@ jobs:
   apply-auto:
     runs-on: ubuntu-latest
     # Longest on record: under 3 minutes. A leg that times out never reaches
-    # its last step, so its `review_<OWNER>` output stays unset, and only
-    # `false` withholds the reviewed apply: a timeout asks for the review.
+    # its last step, so its `review_<OWNER>` output stays unset. Only `false`
+    # withholds the reviewed apply, so a timeout never reads as "nothing left
+    # to review".
     timeout-minutes: 15
     needs: plan
     # The same conditions the reviewed apply had before this job existed (issue
