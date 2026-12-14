@@ -146,8 +146,14 @@ jobs:
   plan:
     runs-on: ubuntu-latest
     # The longest plan job on record is under 4 minutes; GitHub's default
-    # limit is 6 hours. A plan that times out is not `success`, and every
-    # branch below that applies outside the schedule requires `success`.
+    # limit is 6 hours. At the limit GitHub "automatically cancels" the job
+    # (docs: workflow syntax, `jobs.<job_id>.timeout-minutes`), so
+    # `needs.plan.result` is never `success`: every branch below that applies
+    # outside the schedule requires `success`, and the schedule's failed-plan
+    # backstop keys on `!= 'success'`, which holds for `cancelled` and
+    # `failure` alike. `cancelled()` "returns true if the workflow was
+    # canceled" (docs: expressions), not one job, so a timed-out plan does not
+    # by itself turn the dependents' `!cancelled()` false.
     timeout-minutes: 15
     if: ${{ github.event_name != 'pull_request' }}
     permissions:
@@ -669,6 +675,13 @@ jobs:
 
   repo-settings:
     runs-on: ubuntu-latest
+    # Longest on record: under 4 minutes once approved. Time spent waiting for
+    # approval does not count: run 45941577668's legs waited 17 days (from
+    # 2026-11-27) under the default 6-hour limit without being cancelled. A
+    # hung apply would otherwise hold its owner's concurrency group, and so
+    # every later apply for that owner, for 6 hours. A leg cut off mid-apply
+    # is red, not silent, and the next apply re-plans from a fresh read.
+    timeout-minutes: 30
     needs: [plan, apply-auto]
     # The reviewed apply. Runs only when `apply-auto` left a change behind, or
     # did not say `false` for every owner (not set up, or it died first), and
