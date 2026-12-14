@@ -204,11 +204,13 @@ jobs:
       # records the code instead of dying on it (the #99 bug). Anything but 0
       # or 1 fails the plan: "could not ask" must never read as "no drift".
       #
-      # `--jobs 4` plans four repos at once. The engine waits on GitHub for
+      # `--jobs 8` plans eight repos at once. The engine waits on GitHub for
       # nearly all of a plan (12.5% CPU), and one repo at a time took 91-214 s
-      # for this owner; four at a time measured 18 s with the same output byte
-      # for byte. A throttled read fails the diff (exit 2) and never reads as a
-      # skip. Every `apply` still reads a repo right before it writes to it.
+      # for this owner; under the read App four at a time took 17-21 s (3 runs,
+      # 2026-12-14) with the same records, and eight at a time is measured in
+      # tests/test_repo_settings_workflow_token.py. A throttled read fails the
+      # diff (exit 2) and never reads as a skip. Every `apply` still reads a
+      # repo right before it writes to it.
       - name: Plan for Adam-S-Daniel
         id: plan_adam
         env:
@@ -218,7 +220,7 @@ jobs:
           set -uo pipefail
           rc=0
           python scripts/repo_settings.py diff --config repo-settings/fleet.yml --owner "$OWNER" \
-            --jobs 4 --changes-json "changes-$OWNER.json" || rc=$?
+            --jobs 8 --changes-json "changes-$OWNER.json" || rc=$?
           case "$rc" in
             0) echo "drift=false" >> "$GITHUB_OUTPUT" ;;
             1) echo "drift=true" >> "$GITHUB_OUTPUT" ;;
@@ -235,7 +237,7 @@ jobs:
           set -uo pipefail
           rc=0
           python scripts/repo_settings.py diff --config repo-settings/fleet.yml --owner "$OWNER" \
-            --jobs 4 --changes-json "changes-$OWNER.json" || rc=$?
+            --jobs 8 --changes-json "changes-$OWNER.json" || rc=$?
           case "$rc" in
             0) echo "drift=false" >> "$GITHUB_OUTPUT" ;;
             1) echo "drift=true" >> "$GITHUB_OUTPUT" ;;
@@ -933,7 +935,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.token.outputs.token }}
           OWNER: ${{ matrix.owner }}
-        run: python scripts/repo_settings.py diff --config repo-settings/fleet.yml --owner "$OWNER" --jobs 4 --changes-json changes.json
+        run: python scripts/repo_settings.py diff --config repo-settings/fleet.yml --owner "$OWNER" --jobs 8 --changes-json changes.json
 
       # The same summary and notices the plan job writes, so a PR shows what
       # merging it would ask the reviewer to approve. Runs after a red drift
