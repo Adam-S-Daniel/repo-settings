@@ -85,10 +85,6 @@ run-name: >-
   }}
 
 on:
-  schedule:
-    # Daily sweep. It also lands PRs stranded mid-batch the way cms-platform
-    # hit in #118-122: see job `sweep`'s header comment.
-    - cron: "17 6 * * *"
   workflow_dispatch:
 
 permissions:
