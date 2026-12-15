@@ -89,8 +89,6 @@ on:
         description: "Run the gated apply even if the plan finds no drift (ignored when dry_run is set)"
         type: boolean
         default: false
-  schedule:
-    - cron: "0 7 * * 1" # Mondays 07:00 UTC
   push:
     branches: [main]
     paths:
@@ -428,7 +426,7 @@ jobs:
       ${{ !cancelled()
       && vars.REPO_SETTINGS_APP_CLIENT_ID != ''
       && github.event_name != 'pull_request'
-      && ((github.event_name == 'schedule'
+      && (((github.event_name == 'schedule' || github.actor == 'asd-fleet-workflow-scheduler[bot]')
       && (needs.plan.result != 'success' || needs.plan.outputs.needs_apply == 'true'))
       || (needs.plan.result == 'success'
       && ((github.event_name == 'push' && needs.plan.outputs.needs_apply == 'true')
@@ -721,7 +719,7 @@ jobs:
       && github.event_name != 'pull_request'
       && (needs.apply-auto.outputs.review_ADAM_S_DANIEL != 'false'
       || needs.apply-auto.outputs.review_JODIDANIEL != 'false')
-      && ((github.event_name == 'schedule'
+      && (((github.event_name == 'schedule' || github.actor == 'asd-fleet-workflow-scheduler[bot]')
       && (needs.plan.result != 'success' || needs.plan.outputs.needs_apply == 'true'))
       || (needs.plan.result == 'success'
       && ((github.event_name == 'push' && needs.plan.outputs.needs_apply == 'true')

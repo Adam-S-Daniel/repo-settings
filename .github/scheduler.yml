@@ -1,0 +1,20 @@
+# Schedules for the workflow scheduler (Adam-S-Daniel/aws-estate,
+# docs/scheduler.md). It dispatches these workflows on time; they carry no
+# `on: schedule` of their own, so GitHub never starts a second, late run.
+# Each workflow keeps a workflow_dispatch trigger for the scheduler to call.
+
+dependabot-auto-merge.yml:
+  # Daily sweep. It also lands PRs stranded mid-batch the way cms-platform
+  # hit in #118-122: see job `sweep`'s header comment.
+  schedules:
+    - cron: "17 6 * * *"
+
+repo-settings.yml:
+  schedules:
+    - cron: "0 7 * * 1"
+
+scheduled-run-health.yml:
+  # Off-peak offset minute (house precedent). GitHub cron lag (measured
+  # 4-5h on daily crons) is absorbed by the reusable's 48h scan window.
+  schedules:
+    - cron: "47 8 * * *"
