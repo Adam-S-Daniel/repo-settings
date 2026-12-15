@@ -524,6 +524,7 @@ check_claude_md_pointer() {
     fi
   done < <(git diff -U0 --no-color --no-ext-diff --no-textconv "${lint_diff[@]}" -- ":(literal)CLAUDE.md" 2> /dev/null)
   [ -n "$bad" ] || return 0
+  # shellcheck disable=SC2016  # the backticks are Markdown in the message, not command substitution
   problem claude-md-pointer '`CLAUDE.md`: put instructions in `AGENTS.md`. `CLAUDE.md` only imports it. A change added a Markdown heading, list item or code fence line to it; every agent tool reads AGENTS.md, but only Claude Code reads CLAUDE.md. Move the text into AGENTS.md and keep CLAUDE.md to an `@AGENTS.md` import line.'
 }
 
