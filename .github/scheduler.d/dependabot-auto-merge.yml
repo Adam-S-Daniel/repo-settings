@@ -5,7 +5,7 @@
 # _agent-guidance's templates/dependabot-auto-merge/ with the workflow: edit it
 # there, or the sync puts it back.
 dependabot-auto-merge.yml:
-  # Daily sweep. It also lands PRs stranded mid-batch the way cms-platform
-  # hit in #118-122: see job `sweep`'s header comment.
+  # Daily sweep. It also lands PRs stranded mid-batch: see job `sweep`'s
+  # header comment.
   schedules:
     - cron: "17 6 * * *"
