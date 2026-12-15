@@ -501,6 +501,32 @@ run_privacy_ci() {
   return 0
 }
 
+# ── CLAUDE.md pointer: claude-md-pointer ─────────────────────────────────────
+# Every agent tool reads AGENTS.md; only Claude Code reads CLAUDE.md. In a repo
+# that has a root AGENTS.md, the root CLAUDE.md stays a pointer: `@` imports,
+# HTML comments, blank lines and plain sentences. The check refuses an ADDED
+# Markdown heading, list item or code fence line there. Only added lines are
+# judged (an existing heading is left alone), so `tree`, which has no diff,
+# judges nothing. A nested CLAUDE.md is not inspected.
+check_claude_md_pointer() {
+  local spec line bad=""
+  [ "${1:-}" = CLAUDE.md ] || return 0
+  if [ "$content_rev" = index ]; then spec=":AGENTS.md"; else spec="$content_rev:AGENTS.md"; fi
+  git cat-file -e "$spec" 2> /dev/null || return 0
+  note_ran claude-md-pointer
+  [ ${#lint_diff[@]} -gt 0 ] || return 0
+  while IFS= read -r line; do
+    case "$line" in '+++'*) continue ;; '+'*) ;; *) continue ;; esac
+    line=${line#+}
+    if grep -Eq -- '^ {0,3}(#{1,6}([[:space:]]|$)|([-*+]|[0-9]{1,9}[.)])([[:space:]]|$)|```|~~~)' <<< "$line"; then
+      bad=1
+      break
+    fi
+  done < <(git diff -U0 --no-color --no-ext-diff --no-textconv "${lint_diff[@]}" -- ":(literal)CLAUDE.md" 2> /dev/null)
+  [ -n "$bad" ] || return 0
+  problem claude-md-pointer '`CLAUDE.md`: put instructions in `AGENTS.md`. `CLAUDE.md` only imports it. A change added a Markdown heading, list item or code fence line to it; every agent tool reads AGENTS.md, but only Claude Code reads CLAUDE.md. Move the text into AGENTS.md and keep CLAUDE.md to an `@AGENTS.md` import line.'
+}
+
 # Reads NUL-separated paths on stdin and refuses the ones that must never be
 # committed, or the root AGENTS.md when it is too long for Codex.
 check_paths() {
@@ -542,6 +568,7 @@ check_paths() {
         problem agents-md-size "$path: it is $agents_size bytes, over the ${CODEX_PROJECT_DOC_MAX_BYTES}-byte limit. Codex silently truncates project instructions at byte $CODEX_PROJECT_DOC_MAX_BYTES, so everything past it never reaches a Codex session, with no error. Shorten it until wc -c AGENTS.md prints $CODEX_PROJECT_DOC_MAX_BYTES or less: move detail into docs/ and link to it."
       fi
     fi
+    check_claude_md_pointer "$path"
     check_lessons "$path" < /dev/null
     check_local_identity "$path" < /dev/null
   done
