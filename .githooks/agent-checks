@@ -7,6 +7,14 @@
 # enforcement: a hook can be skipped with --no-verify, a required check
 # cannot. See adam-agentskills ADR 0020 and _agent-guidance ADR 0021.
 #
+# Terms, used the same way across the fleet: each rule below is a HARD CHECK
+# ("check" for short), named by its id (secret-file, pr-tldr): a script, not
+# judgment, decides it. agent-checks is this runner and the
+# required status check it reports in GitHub Actions. GIT HOOKS (pre-commit,
+# pre-push) are only one place checks run, so a check is never called a "git
+# hook" or "git hook check". The data kind for a proposed new check stays
+# `agent-check`.
+#
 # Managed by _agent-guidance (templates/agent-checks/). The sync overwrites
 # this file in every fleet repo, so change it there, not here.
 #
