@@ -3,12 +3,6 @@
 # `on: schedule` of their own, so GitHub never starts a second, late run.
 # Each workflow keeps a workflow_dispatch trigger for the scheduler to call.
 
-dependabot-auto-merge.yml:
-  # Daily sweep. It also lands PRs stranded mid-batch the way cms-platform
-  # hit in #118-122: see job `sweep`'s header comment.
-  schedules:
-    - cron: "17 6 * * *"
-
 repo-settings.yml:
   schedules:
     - cron: "0 7 * * 1"
