@@ -1,5 +1,5 @@
-# Schedules for the workflow scheduler (Adam-S-Daniel/aws-estate,
-# docs/scheduler.md). It dispatches these workflows on time; they carry no
+# Schedules for the fleet's workflow scheduler, which dispatches these
+# workflows on time as asd-fleet-workflow-scheduler[bot]. They carry no
 # `on: schedule` of their own, so GitHub never starts a second, late run.
 # Each workflow keeps a workflow_dispatch trigger for the scheduler to call.
 
