@@ -2004,7 +2004,9 @@ case "$event" in
       fi
       privacy_push_ref "$remote" "$remote_ref" "$local_oid" "$remote_oid"
       if known_commit "$remote_oid"; then
-        check_captures_cause "$remote_oid..$local_oid"
+        # --not --remotes: a commit a merge of main brought in is already on
+        # the remote, and is not this push's to fix.
+        check_captures_cause "$remote_oid..$local_oid" --not --remotes="$remote"
       else
         check_captures_cause "$local_oid" --not --remotes="$remote"
       fi
