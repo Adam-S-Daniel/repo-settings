@@ -1,0 +1,14 @@
+# Schedules for the fleet's workflow scheduler, which dispatches these
+# workflows on time as asd-fleet-workflow-scheduler[bot]. They carry no
+# `on: schedule` of their own, so GitHub never starts a second, late run.
+# Each workflow keeps a workflow_dispatch trigger for the scheduler to call.
+
+repo-settings.yml:
+  schedules:
+    - cron: "0 7 * * 1"
+
+scheduled-run-health.yml:
+  # Off-peak offset minute (house precedent). GitHub cron lag (measured
+  # 4-5h on daily crons) is absorbed by the reusable's 48h scan window.
+  schedules:
+    - cron: "47 8 * * *"

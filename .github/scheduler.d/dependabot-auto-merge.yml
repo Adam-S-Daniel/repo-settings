@@ -1,0 +1,11 @@
+# The schedule of .github/workflows/dependabot-auto-merge.yml, for the fleet's
+# workflow scheduler, which dispatches it on time as
+# asd-fleet-workflow-scheduler[bot]. The workflow carries no `on: schedule` of
+# its own, so GitHub never starts a second, late run. Managed by
+# _agent-guidance's templates/dependabot-auto-merge/ with the workflow: edit it
+# there, or the sync puts it back.
+dependabot-auto-merge.yml:
+  # Daily sweep. It also lands PRs stranded mid-batch: see job `sweep`'s
+  # header comment.
+  schedules:
+    - cron: "17 6 * * *"

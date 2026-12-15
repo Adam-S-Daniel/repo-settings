@@ -344,8 +344,14 @@ class WorkflowShapeTests(unittest.TestCase):
             self.assertEqual(str(value), "read", f"{key}={value!r}")
 
     def test_triggers_are_kept(self):
-        for event in ("push", "schedule", "workflow_dispatch", "pull_request"):
+        for event in ("push", "workflow_dispatch", "pull_request"):
             self.assertIn(event, self.on)
+        # The weekly run comes from the fleet's workflow scheduler, which
+        # dispatches it on the cron in .github/scheduler.yml; a cron here too
+        # would start a second run.
+        self.assertNotIn("schedule", self.on)
+        schedules = load_workflow(WORKFLOW.parents[1] / "scheduler.yml")
+        self.assertTrue(schedules[WORKFLOW.name]["schedules"])
 
     def test_apply_job_is_in_the_gated_environment(self):
         self.assertEqual(environment_name(self.apply), ENVIRONMENT)
@@ -620,9 +626,16 @@ class EvaluatorTests(unittest.TestCase):
 REVIEW_CASES = [(a, b) for a in ("false", "true", "") for b in ("false", "true", "")]
 
 
+# The fleet's workflow scheduler starts the weekly run as a workflow_dispatch
+# by its App's bot, with every input at its default.
+SCHEDULER_BOT = "asd-fleet-workflow-scheduler[bot]"
+SCHEDULER = "scheduler"
+
+
 def apply_scenarios():
-    """Every combination of the inputs the apply job's `if:` may read."""
-    for event in ("push", "schedule", "workflow_dispatch", "pull_request"):
+    """Every combination of the inputs the apply job's `if:` may read.
+    `scheduler` is a workflow_dispatch by the scheduler's bot."""
+    for event in ("push", "schedule", SCHEDULER, "workflow_dispatch", "pull_request"):
         dispatch = event == "workflow_dispatch"
         for client_id in ("", "Iv23example"):
             for result in ("success", "failure", "skipped", "cancelled"):
@@ -646,7 +659,7 @@ def auto_should_run(sc):
     everything else needs a successful plan."""
     if sc["run_cancelled"] or not sc["client_id"] or sc["event"] == "pull_request":
         return False
-    if sc["event"] == "schedule":
+    if sc["event"] in ("schedule", SCHEDULER):
         return sc["result"] != "success" or sc["needs_apply"] == "true"
     if sc["result"] != "success":
         return False
@@ -665,13 +678,15 @@ def apply_should_run(sc):
 
 
 def apply_runs(job, sc):
+    scheduler = sc["event"] == SCHEDULER
     context = {
         "vars.REPO_SETTINGS_APP_CLIENT_ID": sc["client_id"],
-        "github.event_name": sc["event"],
+        "github.event_name": "workflow_dispatch" if scheduler else sc["event"],
+        "github.actor": SCHEDULER_BOT if scheduler else "octocat",
         "needs.plan.result": sc["result"],
         "needs.plan.outputs.needs_apply": sc["needs_apply"],
-        "inputs.dry_run": sc["dry_run"],
-        "inputs.force_apply": sc["force_apply"],
+        "inputs.dry_run": False if scheduler else sc["dry_run"],
+        "inputs.force_apply": False if scheduler else sc["force_apply"],
     }
     for name, answer in zip(REVIEW_OUTPUTS, sc["review"]):
         context[f"needs.{AUTO_JOB}.outputs.{name}"] = answer
