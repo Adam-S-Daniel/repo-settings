@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /*
- * workflow-rules.js — the agent-checks `workflow-rules` check: five rules every
+ * workflow-rules.js — the agent-checks `workflow-rules` check: six rules every
  * GitHub Actions workflow in the fleet keeps (_agent-guidance#754, owner
  * decision 7). A workflow the change adds or edits is refused when:
  *
@@ -25,6 +25,13 @@
  *                 can win the context, and a skipped one leaves it missing;
  *                 either blocks the merge. No time limit on a required check
  *                 is the owner's ruling on _agent-guidance#754 (decision 4).
+ *   schedule      it adds a cron to `on: schedule` (one the base version of
+ *                 the file does not have). The fleet's crons run on the AWS
+ *                 workflow scheduler (aws-estate docs/scheduler.md), listed in
+ *                 .github/scheduler.yml or .github/scheduler.d/, and the
+ *                 workflow keeps only `workflow_dispatch`; a cron left in the
+ *                 file also fires a second, late run. A repo on
+ *                 KEEPS_GITHUB_CRON (aws-estate's EXCLUDED_REPOS) is exempt.
  *
  * Required checks are read from the rules in force on the default branch
  * (GET repos/<repo>/rules/branches/<default>, with GH_TOKEN, else
@@ -63,6 +70,10 @@ const path = require("path");
 const LOCKFILE = ".github/workflows/actions.lock";
 const PR_EVENTS = ["pull_request", "pull_request_target", "merge_group"];
 const EXPR = /\$\{\{[\s\S]*?\}\}/g;
+// Repos whose crons stay in `on: schedule`: aws-estate's EXCLUDED_REPOS
+// (scheduler/discovery.py) and repos.yml's `exclude:`. acsi-kit is cloned by
+// adopters, and a clone has no scheduler to dispatch its runs.
+const KEEPS_GITHUB_CRON = ["acsi-kit"];
 
 function out(kind, msg) {
   process.stdout.write(`${kind} ${String(msg).replace(/[\r\n]+/g, " ")}\n`);
@@ -218,7 +229,26 @@ async function requiredChecks(head) {
   return read ? { set: s, from: ".github/rulesets/" } : null;
 }
 
-function checkWorkflow(file, doc, lock, required) {
+// The repository's name: GITHUB_REPOSITORY in CI, else the origin remote.
+function repoName() {
+  let r = String(process.env.GITHUB_REPOSITORY || "");
+  if (!r) {
+    try {
+      r = git("remote", "get-url", "origin").trim();
+    } catch (e) {
+      r = "";
+    }
+  }
+  return r.replace(/\.git$/, "").split(/[/:]/).pop().toLowerCase();
+}
+
+// The crons of a workflow's `on: schedule`, as trimmed strings.
+function cronsOf(doc) {
+  const on = doc && typeof doc === "object" && !Array.isArray(doc) ? triggers(doc) : {};
+  return list(on.schedule).map((s) => (s && typeof s.cron === "string" ? s.cron.trim() : "")).filter(Boolean);
+}
+
+function checkWorkflow(file, doc, lock, required, baseCrons, keepsCron) {
   const refuse = (rule, msg) => out("REFUSE", `${file}: ${msg} (workflow-rules: ${rule})`);
   const note = (msg) => out("NOTE", `${file}: ${msg}`);
   const on = triggers(doc);
@@ -288,6 +318,13 @@ function checkWorkflow(file, doc, lock, required) {
     const coe = (job["continue-on-error"] ? 1 : 0) + steps.filter((s) => s["continue-on-error"]).length;
     if (coe) note(`job ${id} has ${coe} continue-on-error setting(s); confirm a later step reads each outcome (reported, not refused).`);
   }
+  // schedule
+  if (!keepsCron) {
+    const added = cronsOf(doc).filter((c) => !baseCrons.has(c));
+    if (added.length) {
+      refuse("schedule", `it adds ${added.map((c) => `cron "${c}"`).join(", ")} to on: schedule. The fleet's crons run on the AWS workflow scheduler (aws-estate docs/scheduler.md): list the schedule under this workflow's file name in .github/scheduler.yml (or a file in .github/scheduler.d/), keep a workflow_dispatch trigger, and leave on: schedule out, or GitHub also starts a second, late run.`);
+    }
+  }
   for (const s of list(on.schedule)) {
     const cron = s && typeof s.cron === "string" ? s.cron.trim().split(/\s+/)[0] : "";
     if (cron === "0" || cron === "30") note(`schedule "${s.cron}" fires on minute ${cron}, when GitHub's scheduler is busiest; an odd minute is delivered more reliably (reported, not refused).`);
@@ -317,6 +354,7 @@ async function main() {
   if (!files.length) return 0;
 
   const lock = lockAt(head, YAML);
+  const keepsCron = KEEPS_GITHUB_CRON.includes(repoName());
   const required = await requiredChecks(head);
   if (!required) {
     out("NOTE", "the required checks could not be read (neither the branch rules API nor .github/rulesets/*.json answered), so the required-check rule (no concurrency group, no paths filter) was not applied.");
@@ -334,7 +372,16 @@ async function main() {
       continue;
     }
     if (!doc || typeof doc !== "object" || Array.isArray(doc)) continue;
-    checkWorkflow(file, doc, lock, required);
+    let baseCrons = new Set();
+    const before = base ? blob(base, file) : null;
+    if (before !== null) {
+      try {
+        baseCrons = new Set(cronsOf(YAML.parse(before)));
+      } catch (e) {
+        baseCrons = new Set();
+      }
+    }
+    checkWorkflow(file, doc, lock, required, baseCrons, keepsCron);
   }
   return 0;
 }
