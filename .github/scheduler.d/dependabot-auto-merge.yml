@@ -5,7 +5,10 @@
 # _agent-guidance's templates/dependabot-auto-merge/ with the workflow: edit it
 # there, or the sync puts it back.
 dependabot-auto-merge.yml:
-  # Daily sweep. It also lands PRs stranded mid-batch: see job `sweep`'s
-  # header comment.
+  # Weekly, whatever is open. Day to day the sweep runs only when
+  # _agent-guidance's dependabot-sweep-fire.yml finds a Dependabot PR open
+  # here (a run that finds none still bills a minute in a private repo); this
+  # slot lands a PR even if that daily look is broken. It runs half an hour
+  # after the daily look (17 6 * * *), so the two never start together.
   schedules:
-    - cron: "17 6 * * *"
+    - cron: "47 6 * * 2"
