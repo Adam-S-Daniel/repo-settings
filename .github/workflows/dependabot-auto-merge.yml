@@ -68,9 +68,21 @@
 # ruleset marks REQUIRED, a list this file cannot see; the sweep reads the
 # whole statusCheckRollup, required or not.
 #
-# The cost is latency: a Dependabot PR lands at the next daily sweep. Version
-# updates already wait out a 7-day cooldown (.github/dependabot.yml); a
-# security update waits up to a day unless someone merges it by hand.
+# WHEN IT RUNS (_agent-guidance ADR 0057). A run that finds no Dependabot PR
+# still bills a whole minute in a private repo, and most days there is none.
+# So this workflow does not run every day on its own:
+#   - once a day _agent-guidance's dependabot-sweep-fire.yml, a job in a
+#     public repo, which is free, looks for an open Dependabot PR in each
+#     fleet repo and sends the `dependabot-auto-merge-sweep`
+#     repository_dispatch event only to a repo that has one;
+#   - once a week the fleet's workflow scheduler starts it whatever is open
+#     (.github/scheduler.d/dependabot-auto-merge.yml), so a PR still lands if
+#     that daily look is broken.
+#
+# The cost is latency: a Dependabot PR lands at the next sweep, a day away at
+# most while the daily look works. Version updates already wait out a 7-day
+# cooldown (.github/dependabot.yml); a security update waits up to a day
+# unless someone merges it by hand.
 #
 # The changed files come from the pulls/files API, with no checkout, no git and
 # no third-party action: the job has no `uses:` at all, so a repo that pins
@@ -81,11 +93,17 @@ run-name: >-
   ${{
     github.event_name == 'schedule' && format('scheduled — {0}', github.event.schedule) ||
     github.event_name == 'workflow_dispatch' && format('manual — @{0}', github.actor) ||
+    github.event_name == 'repository_dispatch' && 'fired — a Dependabot PR is open' ||
     github.event_name
   }}
 
 on:
+  # The weekly run (the fleet's workflow scheduler) and a run by hand.
   workflow_dispatch:
+  # The daily look found a Dependabot PR open here (see WHEN IT RUNS above).
+  # Nothing in the event's payload is read.
+  repository_dispatch:
+    types: [dependabot-auto-merge-sweep]
 
 permissions:
   contents: write
