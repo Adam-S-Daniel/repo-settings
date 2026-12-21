@@ -1258,11 +1258,25 @@ lint_warn() {
   fi
 }
 
-# lint_notice_once <key> <message> — lint_warn, once per run for a key.
+# lint_notice_once <key> <message> — once per run for a key, say that a
+# language was NOT linted. It has its own label, never `(warning)`, so a whole
+# language skipped cannot be read as one more advisory finding.
 lint_notice_once() {
   case " $lint_notified " in *" $1 "*) return 0 ;; esac
   lint_notified="$lint_notified $1"
-  lint_warn "$2"
+  if [ "${GITHUB_ACTIONS:-}" = true ]; then
+    printf '::warning title=agent-checks lint NOT RUN::%s\n' "$(lint_gh_data "$2")" >&2
+  else
+    printf 'agent-checks (NOT RUN): %s\n' "$2" >&2
+  fi
+}
+
+# lint_tool_lang <tool> — the files a tool lints, for the not-run notice.
+lint_tool_lang() {
+  case "$1" in
+    shellcheck) echo "shell" ;; ruff) echo "Python" ;; actionlint) echo "workflow" ;;
+    pwsh) echo "PowerShell" ;; node) echo "JavaScript" ;; ruby) echo "Ruby" ;; *) echo "$1" ;;
+  esac
 }
 
 # lint_cfg_get <key> — the last value set for a key in lint.conf, or nothing.
@@ -1400,7 +1414,7 @@ lint_install() {
   local t=$1 dir archive
   lint_installed=""
   if ! lint_pin "$t"; then
-    lint_notice_once "$t" "lint skipped: $t is not on PATH and no pinned release binary exists for this platform ($(uname -s 2> /dev/null) $(uname -m 2> /dev/null)), so its files were not linted here. The ubuntu agent-checks job lints them."
+    lint_notice_once "$t" "$(lint_tool_lang "$t") lint did not run: $t is not on PATH and no pinned release binary exists for this platform ($(uname -s 2> /dev/null) $(uname -m 2> /dev/null)), so no $(lint_tool_lang "$t") file was linted here. The ubuntu agent-checks job lints them."
     return 1
   fi
   dir=$lint_root/bin/$t
@@ -1436,7 +1450,7 @@ lint_need() {
     case "$t" in shellcheck|actionlint|ruff) lint_install "$t" || return 1; p=$lint_installed ;; esac
   fi
   if [ -z "$p" ]; then
-    lint_notice_once "$t" "lint skipped: $t is not on PATH, so its files were not linted. Install it to get these checks locally; CI runs them (it installs a pinned copy of shellcheck, actionlint and ruff)."
+    lint_notice_once "$t" "$(lint_tool_lang "$t") lint did not run: $t is not on PATH, so no $(lint_tool_lang "$t") file in this change was linted; only CI will catch its errors. Install $t to lint locally (CI's pinned versions are the LINT_*_VERSION lines at the top of .githooks/agent-checks)."
     return 1
   fi
   printf -v "$var" '%s' "$p"
@@ -1456,7 +1470,7 @@ lint_pssa_ready() {
     problem lint-tool-install "PSScriptAnalyzer $LINT_PSSA_VERSION could not be installed with pwsh (offline, or PowerShell Gallery unavailable), so PowerShell files were not linted. CI fails closed; re-run the job."
     return 1
   fi
-  lint_notice_once PSScriptAnalyzer "lint skipped: the PSScriptAnalyzer module is not installed for pwsh, so PowerShell files were not linted. Install-PSResource PSScriptAnalyzer to get these checks locally; CI installs a pinned copy."
+  lint_notice_once PSScriptAnalyzer "PowerShell lint did not run: the PSScriptAnalyzer module is not installed for pwsh, so no PowerShell file in this change was linted; only CI will catch its errors. Install-PSResource PSScriptAnalyzer to lint locally; CI installs a pinned copy."
   return 1
 }
 
@@ -1845,7 +1859,7 @@ run_lint() {
   local list=$1 path lang kind syms="" any=false l first
   [ "${AGENT_CHECKS_LINT:-}" = off ] && return 0
   lint_conf_load
-  lint_root=$(mktemp -d) || { lint_warn "lint skipped: could not create a temp directory."; return 0; }
+  lint_root=$(mktemp -d) || { lint_notice_once tmpdir "lint did not run: a temp directory could not be created, so no file in this change was linted."; return 0; }
   lint_tree=$lint_root/tree
   lint_meta=$lint_root/meta
   mkdir -p "$lint_tree" "$lint_meta/lists" "$lint_root/bin"
