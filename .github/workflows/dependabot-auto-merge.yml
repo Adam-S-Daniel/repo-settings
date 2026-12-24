@@ -116,6 +116,12 @@ permissions:
   checks: read
   statuses: read
 
+# One sweep at a time: the weekly run, the daily look's event and a run by hand
+# can overlap, and a second sweep should judge what the first one left.
+concurrency:
+  group: dependabot-auto-merge
+  cancel-in-progress: false
+
 jobs:
   sweep:
     # THE PROBLEM this job exists to solve (mirrors cms-platform's
