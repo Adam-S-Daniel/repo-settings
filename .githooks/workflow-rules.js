@@ -322,7 +322,7 @@ function checkWorkflow(file, doc, lock, required, baseCrons, keepsCron) {
   if (!keepsCron) {
     const added = cronsOf(doc).filter((c) => !baseCrons.has(c));
     if (added.length) {
-      refuse("schedule", `it adds ${added.map((c) => `cron "${c}"`).join(", ")} to on: schedule. The fleet's crons run on the AWS workflow scheduler (aws-estate docs/scheduler.md): list the schedule under this workflow's file name in .github/scheduler.yml (or a file in .github/scheduler.d/), keep a workflow_dispatch trigger, and leave on: schedule out, or GitHub also starts a second, late run.`);
+      refuse("schedule", `it adds ${added.map((c) => `cron "${c}"`).join(", ")} to on: schedule. The fleet's crons run on the AWS workflow scheduler (aws-estate docs/scheduler.md): list the schedule under this workflow's file name in .github/scheduler.yml (or a file in .github/scheduler.d/), in exactly this form: ${path.basename(file)}: {schedules: [${added.map((c) => `{cron: "${c}"}`).join(", ")}]}. Keep a workflow_dispatch trigger and leave on: schedule out, or GitHub also starts a second, late run.`);
     }
   }
   for (const s of list(on.schedule)) {
