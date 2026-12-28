@@ -43,7 +43,7 @@ file you read; only in replies to the user.
 
 <!-- Add your repo-specific agent guidance below this line -->
 
-- Adding a workflow, changing a workflow's steps or triggers, or moving a file a workflow depends on: run `/adam-coding-anywhere:workflow-path-audit` first, and keep each `pull_request`/`push` workflow's salient-path filter (and any table of them in this file) current.
+- Adding a workflow, changing a workflow's steps or triggers, or moving a file a workflow depends on: keep each `pull_request`/`push` workflow's salient-path filter (and any table of them in this file) current.
 
 ### Architecture Decision Records
 
