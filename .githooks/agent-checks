@@ -211,7 +211,7 @@ check_captures_cause() {
     done <<< "$msg"
   done < <(git rev-list "$@" 2> /dev/null)
   [ -n "$bad" ] || return 0
-  problem captures-cause "commit(s)$bad: a Captures trailer must say who chose the target, so the evals dashboard can tell what the owner asked for from what agents made on their own. Write \`Captures: check|skill|section <id> asked|approved|unasked [memory]\`: asked = the owner asked for it; approved = you proposed it and the owner agreed; unasked = you made it on your own; add memory when the lesson came from a memory note. Reword with git commit --amend, or git rebase -r for an older commit, then push again."
+  problem captures-cause "commit(s)$bad: a Captures trailer must say who chose the target, so the ACSI Dashboard can tell what the owner asked for from what agents made on their own. Write \`Captures: check|skill|section <id> asked|approved|unasked [memory]\`: asked = the owner asked for it; approved = you proposed it and the owner agreed; unasked = you made it on your own; add memory when the lesson came from a memory note. Reword with git commit --amend, or git rebase -r for an older commit, then push again."
 }
 
 # Codex's limit for project instructions, in bytes: it truncates AGENTS.md at
