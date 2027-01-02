@@ -37,7 +37,9 @@
  * (GET repos/<repo>/rules/branches/<default>, with GH_TOKEN, else
  * GITHUB_TOKEN). When that cannot be read, from the required_status_checks
  * rules in .github/rulesets/*.json at the head. When neither answers, the
- * required-check rule is not applied, and a NOTE says so.
+ * required-check rule is not applied, and a NOTE says so. A job counts as the
+ * producer when it can report that exact context on a pull request, not when it
+ * only shares the name (see contextMatcher).
  *
  * It also reports, never refuses, the audit's other findings on the same
  * files: a job with no `timeout-minutes` (unless it produces a required check,
@@ -51,8 +53,10 @@
  *   node workflow-rules.js --base <rev> --head <rev> --modules <node_modules dir>
  * It needs the `yaml` package (a real YAML parse, never a line scan), which the
  * runner installs from dated-phrasing/package-lock.json. Only the workflow
- * files the change touches (.github/workflows/*.yml|yaml) are read; with no
- * base, every workflow at the head.
+ * files the change touches (.github/workflows/*.yml|yaml) are checked; with no
+ * base, every workflow at the head. The others are read to see who calls
+ * whom, and one that calls or is called by a changed file keeps the
+ * required-check rule too.
  *
  * Output: one line per finding on stdout, `REFUSE <message>` or
  * `NOTE <message>`. Exit 0 when it ran, 2 when it could not start.
@@ -150,13 +154,121 @@ function pinProblem(u, kind, locked, hasLock) {
     : `${u} is on a tag and this repo has no ${LOCKFILE}; pin it to the full 40-hex commit SHA`;
 }
 
-// Does required context `ctx` come from a job shown as `display`?
-function produces(display, ctx) {
-  if (display.includes("${{")) {
-    const rx = new RegExp("^" + display.split(/\$\{\{[\s\S]*?\}\}/).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*") + "( \\(.*\\)| / .*)?$");
-    return rx.test(ctx);
+// Which required contexts does a job produce? Its name alone does not say
+// (cms-platform#1426: a plain job `scan` was taken for the required
+// `scan / scan`, which a job calling a reusable workflow produces). Three more
+// things decide it:
+//   - `name / inner` comes only from a job that calls a reusable workflow, and
+//     `name (value)` only from one with a strategy;
+//   - a workflow_call workflow's jobs report as `<calling job> / <job>`, so its
+//     callers in this repo decide the prefix, and with none it produces nothing
+//     here;
+//   - a run reports on its own commit. Runs of the events below, and of a push
+//     to the default branch alone, sit on that branch, never on a pull
+//     request's head. An event not listed counts as able to reach one
+//     (workflow_dispatch can: it runs on any branch).
+const DEFAULT_BRANCH_EVENTS = new Set([
+  "branch_protection_rule", "check_run", "check_suite", "delete", "discussion", "discussion_comment", "fork", "gollum",
+  "issue_comment", "issues", "label", "milestone", "page_build", "public", "repository_dispatch", "schedule", "status",
+  "watch", "workflow_run",
+]);
+
+function reachesPullRequest(doc, branch) {
+  return Object.entries(triggers(doc)).some(([event, cfg]) => {
+    if (event === "workflow_call" || DEFAULT_BRANCH_EVENTS.has(event)) return false;
+    if (event !== "push") return true;
+    const branches = list(cfg.branches).map(String);
+    if (branches.length) return branches.some((b) => b !== branch);
+    return "branches-ignore" in cfg || !("tags" in cfg || "tags-ignore" in cfg);
+  });
+}
+
+function jobsOf(doc) {
+  const jobs = doc && doc.jobs && typeof doc.jobs === "object" ? doc.jobs : {};
+  return Object.entries(jobs).filter(([, job]) => job && typeof job === "object");
+}
+
+// A job's own part of its context, as regex source; an expression matches anything.
+function shownAs(id, job) {
+  const name = String(job.name !== undefined && job.name !== null ? job.name : id);
+  const text = name.split(/\$\{\{[\s\S]*?\}\}/).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*");
+  return text + (job.strategy !== undefined ? "(?: \\(.*\\))?" : "");
+}
+
+// `workflows` is a Map of path -> parsed document, every workflow at the head.
+// Returns `produced` (file, id, job) -> the required contexts that job produces,
+// and `linked` (files) -> the other workflows here that call them or that they
+// call, at any depth: a change to one end decides what the other end reports.
+function contextMatcher(workflows, required) {
+  const repo = String(process.env.GITHUB_REPOSITORY || "").toLowerCase();
+  const localCallee = (uses) => {
+    const m = /^(?:\.|\$)\/(\.github\/workflows\/[^/@]+\.ya?ml)$/.exec(String(uses));
+    return m ? m[1] : null;
+  };
+  // This repo's own workflow, called locally or by its full owner/repo path.
+  const calls = (uses, file) => {
+    if (typeof uses !== "string") return false;
+    if (localCallee(uses) === file) return true;
+    return repo !== "" && uses.toLowerCase().startsWith(`${repo}/${file.toLowerCase()}@`);
+  };
+  // What follows the job's own part: nothing for a job with steps, the called
+  // workflow's jobs for a call. A callee this checkout does not hold may have
+  // any job in it.
+  const tail = (job, seen) => {
+    if (typeof job.uses !== "string") return "";
+    const callee = localCallee(job.uses);
+    const inner = callee && !seen.includes(callee) ? jobsOf(workflows.get(callee)) : [];
+    if (!inner.length) return " / .*";
+    return ` / (?:${inner.map(([id, j]) => shownAs(id, j) + tail(j, [...seen, callee])).join("|")})`;
+  };
+  // What precedes it: "" when an event starts the workflow on a pull request's
+  // head, and one prefix per job in this repo that calls it.
+  const prefixes = (file, seen) => {
+    const doc = workflows.get(file);
+    const found = reachesPullRequest(doc, required.branch) ? [""] : [];
+    if (!("workflow_call" in triggers(doc))) return found;
+    for (const [caller, callerDoc] of workflows) {
+      if (seen.includes(caller)) continue;
+      for (const [id, job] of jobsOf(callerDoc)) {
+        if (!calls(job.uses, file)) continue;
+        for (const p of prefixes(caller, [...seen, caller])) found.push(`${p}${shownAs(id, job)} / `);
+      }
+    }
+    return found;
+  };
+  const produced = (file, id, job) => {
+    const rest = shownAs(id, job) + tail(job, [file]);
+    const rxs = prefixes(file, [file]).map((p) => new RegExp(`^${p}${rest}$`));
+    return [...required.set].filter((ctx) => rxs.some((rx) => rx.test(ctx)));
+  };
+  const linked = (files) => {
+    const callsTo = (from, to) => jobsOf(workflows.get(from)).some(([, job]) => calls(job.uses, to));
+    const reach = (next) => {
+      const seen = new Set(files);
+      for (const f of seen) for (const g of workflows.keys()) if (next(f, g)) seen.add(g);
+      return seen;
+    };
+    // Up and down apart, so a callee's other callers are not pulled in.
+    const all = new Set([...reach((f, g) => callsTo(g, f)), ...reach(callsTo)]);
+    return [...all].filter((f) => !files.includes(f));
+  };
+  return { produced, linked };
+}
+
+// required-check, for one job that produces the contexts `hits`.
+function checkRequired(refuse, doc, id, job, hits) {
+  if (!hits.length) return;
+  const on = triggers(doc);
+  const filtered = PR_EVENTS.filter((e) => e in on && ("paths" in on[e] || "paths-ignore" in on[e]));
+  if (job.concurrency !== undefined || doc.concurrency !== undefined) {
+    refuse("required-check", `job ${id} produces the required check ${hits.join(", ")} and has a concurrency group (${job.concurrency !== undefined ? "its own" : "the workflow's"}); a cancelled run can win that context and block the merge for good. Remove the group, or make the triggers of runs that can share a head sha disjoint.`);
   }
-  return ctx === display || ctx.startsWith(display + " (") || ctx.startsWith(display + " / ");
+  if (job["timeout-minutes"] !== undefined) {
+    refuse("required-check", `job ${id} produces the required check ${hits.join(", ")} and has timeout-minutes: ${job["timeout-minutes"]}; a job its limit stops reports cancelled, and a cancelled required context blocks the merge until someone re-runs it. Required checks keep no time limit; put limits on the jobs it waits on instead.`);
+  }
+  if (filtered.length) {
+    refuse("required-check", `job ${id} produces the required check ${hits.join(", ")}, but ${filtered.join(", ")} filters on paths, so a pull request outside them leaves the check missing and blocks the merge. Keep the trigger broad and gate the steps on an early salient-change step instead.`);
+  }
 }
 
 function makeApi() {
@@ -190,7 +302,8 @@ function contextsOf(rules) {
   return s;
 }
 
-// The required contexts and where they came from, or null when unknown.
+// The required contexts and the default branch's name ("" when unknown), or
+// null when the contexts are unknown.
 async function requiredChecks(head) {
   let ev = {};
   try {
@@ -207,7 +320,7 @@ async function requiredChecks(head) {
   if (repoOk && branchOk) {
     const p = `/repos/${repo.split("/").map(encodeURIComponent).join("/")}/rules/branches/${encodeURIComponent(branch)}`;
     const { status, body } = await makeApi()(p);
-    if (status === 200 && Array.isArray(body)) return { set: contextsOf(body), from: `the rules on ${branch}` };
+    if (status === 200 && Array.isArray(body)) return { set: contextsOf(body), branch };
   }
   let files = [];
   try {
@@ -226,7 +339,7 @@ async function requiredChecks(head) {
       /* an unreadable ruleset file is no answer */
     }
   }
-  return read ? { set: s, from: ".github/rulesets/" } : null;
+  return read ? { set: s, branch } : null;
 }
 
 // The repository's name: GITHUB_REPOSITORY in CI, else the origin remote.
@@ -248,7 +361,7 @@ function cronsOf(doc) {
   return list(on.schedule).map((s) => (s && typeof s.cron === "string" ? s.cron.trim() : "")).filter(Boolean);
 }
 
-function checkWorkflow(file, doc, lock, required, baseCrons, keepsCron) {
+function checkWorkflow(file, doc, lock, produced, baseCrons, keepsCron) {
   const refuse = (rule, msg) => out("REFUSE", `${file}: ${msg} (workflow-rules: ${rule})`);
   const note = (msg) => out("NOTE", `${file}: ${msg}`);
   const on = triggers(doc);
@@ -270,7 +383,6 @@ function checkWorkflow(file, doc, lock, required, baseCrons, keepsCron) {
   }
 
   const locked = lock ? lock.get(file) : null;
-  const filtered = PR_EVENTS.filter((e) => e in on && ("paths" in on[e] || "paths-ignore" in on[e]));
   for (const [id, job] of Object.entries(jobs)) {
     if (!job || typeof job !== "object") continue;
     const steps = list(job.steps).filter((s) => s && typeof s === "object");
@@ -292,28 +404,15 @@ function checkWorkflow(file, doc, lock, required, baseCrons, keepsCron) {
     });
 
     // required-check
-    const display = String(job.name !== undefined ? job.name : id);
-    const hits = required ? [...required.set].filter((c) => produces(display, c)) : [];
-    if (required) {
-      if (hits.length) {
-        if (job.concurrency !== undefined || doc.concurrency !== undefined) {
-          refuse("required-check", `job ${id} produces the required check ${hits.join(", ")} and has a concurrency group (${job.concurrency !== undefined ? "its own" : "the workflow's"}); a cancelled run can win that context and block the merge for good. Remove the group, or make the triggers of runs that can share a head sha disjoint.`);
-        }
-        if (job["timeout-minutes"] !== undefined) {
-          refuse("required-check", `job ${id} produces the required check ${hits.join(", ")} and has timeout-minutes: ${job["timeout-minutes"]}; a job its limit stops reports cancelled, and a cancelled required context blocks the merge until someone re-runs it. Required checks keep no time limit; put limits on the jobs it waits on instead.`);
-        }
-        if (filtered.length) {
-          refuse("required-check", `job ${id} produces the required check ${hits.join(", ")}, but ${filtered.join(", ")} filters on paths, so a pull request outside them leaves the check missing and blocks the merge. Keep the trigger broad and gate the steps on an early salient-change step instead.`);
-        }
-      }
-    }
+    const hits = produced(file, id, job);
+    checkRequired(refuse, doc, id, job, hits);
 
     // reported only
     // A required check keeps no limit (the owner's correction on
     // _agent-guidance#754): a job its limit stops reports cancelled, and a
     // cancelled required context blocks the merge.
     if (typeof job.uses !== "string" && job["timeout-minutes"] === undefined && !hits.length) {
-      note(`job ${id} has no timeout-minutes, so a hang holds a runner for 6 hours (reported, not refused).`);
+      note(`job ${id} has no timeout-minutes, so a hang holds a runner for 6 hours${"workflow_call" in on ? "; leave it so if a repo that calls this workflow requires the job's check" : ""} (reported, not refused).`);
     }
     const coe = (job["continue-on-error"] ? 1 : 0) + steps.filter((s) => s["continue-on-error"]).length;
     if (coe) note(`job ${id} has ${coe} continue-on-error setting(s); confirm a later step reads each outcome (reported, not refused).`);
@@ -359,6 +458,24 @@ async function main() {
   if (!required) {
     out("NOTE", "the required checks could not be read (neither the branch rules API nor .github/rulesets/*.json answered), so the required-check rule (no concurrency group, no paths filter) was not applied.");
   }
+  // Every workflow at the head, not only the changed ones: which context a job
+  // reports depends on who calls it.
+  let produced = () => [];
+  let linked = [];
+  const workflows = new Map();
+  if (required) {
+    for (const f of git("ls-tree", "-r", "-z", "--name-only", head, "--", ".github/workflows/").split("\0").filter(isWorkflow)) {
+      try {
+        const doc = YAML.parse(blob(head, f) || "");
+        if (doc && typeof doc === "object" && !Array.isArray(doc)) workflows.set(f, doc);
+      } catch (e) {
+        /* reported below when the change touches it */
+      }
+    }
+    const matcher = contextMatcher(workflows, required);
+    produced = matcher.produced;
+    linked = matcher.linked(files);
+  }
   for (const file of files) {
     const text = blob(head, file);
     if (text === null) continue;
@@ -381,7 +498,14 @@ async function main() {
         baseCrons = new Set();
       }
     }
-    checkWorkflow(file, doc, lock, required, baseCrons, keepsCron);
+    checkWorkflow(file, doc, lock, produced, baseCrons, keepsCron);
+  }
+  // A workflow the change leaves alone, but calls or is called by, can become
+  // (or stop being) a required check's producer, so it keeps that one rule.
+  for (const file of linked) {
+    const doc = workflows.get(file);
+    const refuse = (rule, msg) => out("REFUSE", `${file} (not edited here, but it calls or is called by a workflow that is): ${msg} (workflow-rules: ${rule})`);
+    for (const [id, job] of jobsOf(doc)) checkRequired(refuse, doc, id, job, produced(file, id, job));
   }
   return 0;
 }
